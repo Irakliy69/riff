@@ -1,0 +1,83 @@
+/* Only applies on the music surface, never to the separate account service. */
+html[data-riff="graphite"] {
+    --riff-canvas: #17171a;
+    --riff-sidebar: #0e0e10;
+    --riff-panel: #232327;
+    --riff-hover: #313136;
+    --riff-accent: #a238ff;
+    --riff-accent-text: #cd9aff;
+    --riff-corner: 8px;
+}
+html[data-riff="covers"] {
+    --riff-canvas: #18181a;
+    --riff-sidebar: #202022;
+    --riff-panel: #29292b;
+    --riff-hover: #37373b;
+    --riff-accent: #d92446;
+    --riff-accent-text: #ff768b;
+    --riff-corner: 13px;
+}
+html[data-riff] :is(.naboo, .naboo [data-theme="dark"], .naboo [data-theme="light"]) {
+    color-scheme: dark;
+    --tempo-colors-background-neutral-primary-default: var(--riff-canvas) !important;
+    --tempo-colors-background-neutral-secondary-default: var(--riff-panel) !important;
+    --tempo-colors-background-neutral-secondary-hovered: var(--riff-hover) !important;
+    --tempo-colors-background-neutral-tertiary-default: var(--riff-panel) !important;
+    --tempo-colors-background-neutral-tertiary-hovered: var(--riff-hover) !important;
+    --tempo-colors-background-neutral-inverse-default: #f8f8fa !important;
+    --tempo-colors-text-neutral-primary-default: #fbfbfd !important;
+    --tempo-colors-text-neutral-primary-hovered: white !important;
+    --tempo-colors-text-neutral-secondary-default: #bfbfc7 !important;
+    --tempo-colors-text-neutral-inverse-default: #111113 !important;
+    --tempo-colors-icon-neutral-primary-default: #fafafa !important;
+    --tempo-colors-icon-accent-primary-default: var(--riff-accent-text) !important;
+    --tempo-colors-text-accent-primary-default: var(--riff-accent-text) !important;
+    --tempo-colors-background-accent-primary-default: var(--riff-accent) !important;
+    --tempo-colors-background-accent-primary-hovered: var(--riff-accent) !important;
+    --tempo-colors-border-accent-primary-default: var(--riff-accent) !important;
+    --tempo-colors-divider-neutral-primary-default: #ffffff20 !important;
+    --tempo-colors-border-neutral-primary-default: #ffffff38 !important;
+    --color-text-main: #fafafa !important;
+    --color-text-secondary: #bfbfc7 !important;
+    --color-text-inverse: #111113 !important;
+    --color-bg-main: var(--riff-canvas) !important;
+    --color-bg-secondary: var(--riff-panel) !important;
+    --color-bg-tertiary: var(--riff-hover) !important;
+    --color-accent: var(--riff-accent) !important;
+    --color-accent-main: var(--riff-accent) !important;
+    --background-primary: var(--riff-canvas) !important;
+    --background-intermediate: var(--riff-panel) !important;
+    --text-primary: #fafafa !important;
+    --text-intermediate: #bfbfc7 !important;
+    --thumbnail-radius: var(--riff-corner) !important;
+    accent-color: var(--riff-accent);
+    scrollbar-color: #676770 var(--riff-canvas);
+    color: var(--text-primary);
+    background-color: var(--riff-canvas);
+}
+html[data-riff] .naboo :is(.sidebar, [data-testid="sidebar"], [data-testid="navigation-sidebar"]) {
+    background-color: var(--riff-sidebar) !important;
+}
+html[data-riff] .naboo :is(.player-control-bar, .player-bottom, [data-testid="player"]) {
+    background-color: var(--riff-panel) !important;
+}
+html[data-riff] .naboo :focus-visible { outline-color: var(--riff-accent-text); }
+html[data-riff="covers"] .naboo :is(.heading-1,.heading-2,h1,h2) {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", sans-serif;
+    font-weight: 720; letter-spacing: -0.025em;
+}
+html[data-riff="covers"] .naboo .thumbnail-grid-responsive:has(> .thumbnail-col) {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(204px, 100%), 1fr));
+    gap: 24px;
+    margin-inline: 0;
+}
+html[data-riff="covers"] .naboo .thumbnail-grid-responsive > .thumbnail-col {
+    width: auto; min-width: 0; margin-inline: 0; margin-top: 0;
+}
+html[data-riff="covers"] .naboo .thumbnail-grid-responsive > .thumbnail-col :where(.picture-img) {
+    width: 100%; height: auto; aspect-ratio: 1; object-fit: cover;
+}
+@media (prefers-reduced-motion: reduce) {
+    html[data-riff] .naboo { --player-resize-duration: 0ms !important; }
+}

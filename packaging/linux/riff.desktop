@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=Riff
+GenericName=Deezer desktop player
+GenericName[ru]=Плеер для Deezer
+Comment=Open the Deezer web player in Riff
+Comment[ru]=Открыть веб-плеер Deezer в Riff
+Exec=riff
+TryExec=riff
+Icon=riff
+Terminal=false
+StartupWMClass=riff
+Categories=AudioVideo;Audio;Player;
+Keywords=music;Deezer;audio;FLAC;
+Keywords[ru]=музыка;Deezer;плеер;FLAC;
+Actions=Settings;Tray;
+
+[Desktop Action Settings]
+Name=Settings
+Name[ru]=Настройки
+Exec=riff --settings
+
+[Desktop Action Tray]
+Name=Start in tray
+Name[ru]=Запустить в трее
+Exec=riff --tray

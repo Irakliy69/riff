@@ -1,0 +1,124 @@
+name: Desktop
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RIFF_UPDATE_REPO: ${{ github.repository }}
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04, platform: linux }
+          - { name: windows-x64, os: windows-2025, platform: windows }
+          - { name: macos-arm64, os: macos-15, platform: macos }
+          - { name: macos-x64, os: macos-15-intel, platform: macos }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Confirm stable tag and workspace version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(python scripts/package.py version)
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$GITHUB_SERVER_URL" = "https://github.com"
+      - name: Linux toolchain and web runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libfontconfig1-dev libxkbcommon-dev libx11-dev libssl-dev libxdo-dev libasound2-dev \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-libav \
+            bubblewrap xdg-dbus-proxy dbus-x11 xvfb xauth python3-gi gir1.2-gtk-3.0 \
+            desktop-file-utils pkg-config cmake
+          desktop-file-validate packaging/linux/riff.desktop
+      - name: Windows installer compiler
+        if: runner.os == 'Windows'
+        run: choco install nsis --yes --no-progress
+      - name: Stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - name: Source and protocol checks
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          node --test tests/*.test.mjs
+          python -m unittest discover -s tests -p 'test_*.py'
+      - name: Test the native workspace
+        run: cargo test --workspace --locked
+      - name: Build both executables
+        run: cargo build --workspace --locked --release
+      - name: Exercise the native player under X11
+        if: runner.os == 'Linux'
+        run: |
+          target/release/riff --version | grep -F "$GITHUB_REPOSITORY"
+          /usr/bin/python3 scripts/memory_stress.py --quick --release
+          /usr/bin/python3 scripts/memory_stress.py --quick --release --theme covers
+      - name: Package native binaries
+        run: python scripts/package.py ${{ matrix.platform }}
+      - name: Save installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: riff-${{ matrix.name }}
+          path: dist/Riff_*
+          if-no-files-found: error
+          retention-days: 10
+          compression-level: 0
+
+  release:
+    name: Publish stable installers
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: riff-*
+          merge-multiple: true
+          path: dist
+      - name: Validate the complete set of assets
+        run: |
+          set -euo pipefail
+          python3 scripts/package.py checksums
+          python3 scripts/release.py notes > "$RUNNER_TEMP/notes.md"
+          (cd dist && sha256sum --check SHA256SUMS)
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest --title "Riff $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

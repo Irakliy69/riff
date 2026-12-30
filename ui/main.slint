@@ -1,0 +1,289 @@
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { Label, Caption, Heading, Action, ToggleRow, Wordmark, Segment, ThemeOption, Colors } from "controls.slint";
+
+export global Panel {
+    in-out property <int> page: -1;
+    in-out property <bool> running;
+    in-out property <bool> returning;
+    in-out property <bool> loading;
+    in-out property <bool> tray;
+    in-out property <bool> to-tray;
+    in-out property <bool> start-hidden;
+    in-out property <bool> start-player;
+    in-out property <bool> economy;
+    in-out property <bool> hotkeys;
+    in-out property <bool> notifications;
+    in-out property <bool> pin-mini;
+    in-out property <bool> check-updates;
+    in-out property <bool> updates-enabled;
+    in-out property <bool> shortcuts-supported: true;
+    in-out property <bool> checking;
+    in-out property <bool> probing;
+    in-out property <int> quality;
+    in-out property <string> version;
+
+    in-out property <string> memory;
+    in-out property <string> process-info;
+    in-out property <string> memory-info;
+    in-out property <string> audio-info;
+    in-out property <string> timer;
+    in-out property <string> format;
+    in-out property <string> response;
+    in-out property <string> update-status;
+    callback action(string);
+    callback sleep-timer(int);
+
+    in-out property <bool> linking;
+    in-out property <bool> link-ready;
+    in-out property <string> link-path;
+    in-out property <string> link-info;
+    in-out property <bool> linked;
+}
+
+export component Preferences inherits Rectangle {
+    background: Colors.base;
+    Rectangle {
+        x: 28px; y: 0px; width: parent.width - 56px; height: 53px;
+        HorizontalLayout {
+            x: 0px; spacing: 6px; height: 44px; alignment: start;
+            for item in [
+                { name: "Основные", command: "settings", index: 1, size: 111px },
+                { name: "Звук и FLAC", command: "sound", index: 2, size: 126px },
+                { name: "Оформление", command: "appearance", index: 4, size: 133px },
+                { name: "О приложении", command: "about", index: 3, size: 149px }
+            ] : Action {
+                height: 42px; width: item.size; size: 14px;
+                text: item.name; quiet: true;
+                selected: Panel.page == item.index; accessible-checkable: true; accessible-checked: self.selected;
+                clicked => { Panel.action(item.command); }
+            }
+        }
+        Action { x: parent.width - 44px; y: 2px; width: 44px; quiet: true; glyph: @image-url("assets/close.svg");
+            label: "Вернуться к музыке"; clicked => {Panel.action("back");} }
+    }
+    Rectangle { width: parent.width - 60px; y: 56px; height: 1px; background: Colors.edge; }
+    ScrollView {
+        x: 0px; y: 60px; width: parent.width; height: parent.height - self.y;
+        content-width: self.width; content-height: max(self.height,553px); horizontal-scrollbar-policy: always-off;
+        Rectangle {
+            x: 30px; y: 21px; width: min(680px,root.width - 70px); height: 478px;
+            Heading {
+                x: 0px; y: 0px; width: parent.width; height: 41px;
+                text: Panel.page == 1 ? "Основные" : Panel.page == 2 ? "Звук и FLAC" :
+                    Panel.page == 3 ? "О приложении" : "Оформление";
+            }
+            if Panel.page == 1 : Rectangle {
+                x: 0px; y: 66px; width: parent.width; height: 415px;
+                Label { y: 0px; height: 26px; width: parent.width; text: "При запуске"; font-weight: 620; font-size: 16px; }
+                Segment {
+                    x: 0px; y: 37px; width: parent.width; choices: ["Главная", "Мои FLAC", "В трее"];
+                    active: Panel.start-hidden && Panel.tray ? 2 : Panel.start-player ? 1 : 0;
+                    disabled: Panel.tray ? -1 : 2;
+                    select(i) => {Panel.action(i == 0 ? "start-home" : i == 1 ? "auto" : "start-hidden");}
+                }
+                ToggleRow { width: parent.width + 24px; y: 101px; text: "Сворачивать в трей при закрытии";
+                    detail: Panel.tray ? "Музыка продолжит играть в фоне." : "В этой сессии нет системного трея.";
+                    active: Panel.to-tray && Panel.tray; enabled: Panel.tray; clicked => {Panel.action("to-tray");} }
+                ToggleRow { width: parent.width + 24px; y: 181px; text: "Экономия памяти";
+                    detail: "Выгружать скрытый плеер после 15 минут на паузе.";
+                    active: Panel.economy; clicked => {Panel.action("economy");} }
+                ToggleRow { width: parent.width + 24px; y: 261px; text: "Глобальные клавиши";
+                    detail: Panel.shortcuts-supported ? "Ctrl+Alt и P, ←, →, M, D работают из других окон." : "В Wayland используйте системные медиаклавиши.";
+                    active: Panel.hotkeys && Panel.shortcuts-supported; enabled: Panel.shortcuts-supported;
+                    clicked => {Panel.action("keys");} }
+                ToggleRow { width: parent.width + 24px; y: 341px; text: "Уведомления о треках";
+                    detail: "Показывать название и исполнителя при смене трека.";
+                    active: Panel.notifications; clicked => {Panel.action("notify");} }
+            }
+            if Panel.page == 2 : Rectangle {
+                x: 0px; y: 64px; width: parent.width; height: 412px;
+                Label { y: 0px; height: 27px; width: parent.width; text: "Формат источника"; font-weight: 620; font-size: 16px; }
+                Label { y: 0px; height: 27px; width: parent.width; text: Panel.format;
+                    color: Colors.accent; horizontal-alignment: right; font-weight: 650; }
+                Caption { y: 31px; height: 24px; width: parent.width; text: Panel.response; }
+                Segment {
+                    x: 0px; y: 73px; width: parent.width; choices: ["Только FLAC", "Если известен", "Без паузы"];
+                    active: Panel.quality;
+                    select(i) => {Panel.action(i == 0 ? "strict" : i == 1 ? "known" : "observe");}
+                }
+                Caption {
+                    y: 128px; height: 26px; width: parent.width; wrap: word-wrap;
+                    text: Panel.quality == 0 ? "Пауза, если источник не FLAC или формат не определён." :
+                        Panel.quality == 1 ? "Пауза только при обнаружении другого формата." :
+                        "Показывать формат без остановки музыки.";
+                }
+                Caption { y: 166px; height: 46px; width: parent.width; wrap: word-wrap;
+                    text: "Выберите High Fidelity в настройках звука Deezer. Riff не перекодирует музыку."; }
+                Action { x: 0px; y: 229px; height: 44px; width: 178px; text: Panel.probing ? "Проверка…" : "Проверить FLAC";
+                    enabled: !Panel.probing && !Panel.running; size: 14px; clicked => {Panel.action("probe");} }
+                Caption { x: 198px; y: 223px; height: 56px; width: 350px; wrap: word-wrap; text: Panel.audio-info; }
+                Rectangle { y: 302px; height: 1px; width: parent.width; background: Colors.edge; }
+                Label { y: 325px; height: 26px; width: parent.width; text: "Таймер сна"; font-weight: 620; font-size: 16px; }
+                Label { y: 325px; height: 26px; width: parent.width; text: Panel.timer; color: Colors.accent; horizontal-alignment: right; }
+                for n[i] in [15,30,45,60,0] : Action {
+                    x: 112px * i; y: 364px; height: 44px; width: 100px;
+                    text: n == 0 ? "Отмена" : n + " мин"; enabled: n == 0 ? Panel.timer != "" : Panel.running;
+                    size: 14px; clicked => {Panel.sleep-timer(n);}
+                }
+            }
+            if Panel.page == 4 : Rectangle {
+                x: 0px; y: 68px; width: parent.width; height: 400px;
+                ThemeOption {
+                    x: 0px; y: 0px; width: 264px; name: "Графит"; detail: "Контрастный мини-плеер";
+                    visual: @image-url("assets/graphite.png"); accent: #ad55ff;
+                    selected: !Colors.covers; clicked => {Panel.action("graphite");}
+                }
+                ThemeOption {
+                    x: 284px; y: 0px; width: 264px; name: "Обложки"; detail: "Крупная обложка альбома";
+                    visual: @image-url("assets/covers.png"); accent: #ff465e;
+                    selected: Colors.covers; clicked => {Panel.action("covers");}
+                }
+                ToggleRow { width: parent.width + 24px; y: 227px; text: "Мини-плеер поверх окон";
+                    detail: "Оставлять управление на виду, пока вы работаете.";
+                    active: Panel.pin-mini; clicked => {Panel.action("pin");} }
+                ToggleRow { width: parent.width + 24px; y: 310px; text: "Уменьшить движение";
+                    detail: "Переключать элементы интерфейса без анимации.";
+                    active: Colors.reduced-motion; clicked => {Panel.action("motion");} }
+            }
+            if Panel.page == 3 : Rectangle {
+                x: 0px; y: 67px; width: parent.width; height: 402px;
+                Label { x: 0px; y: 0px; width: 238px; height: 32px; text: "Riff " + Panel.version; font-size: 19px; font-weight: 670; }
+                Caption { x: 0px; y: 30px; width: 339px; height: 44px; wrap: word-wrap; text: Panel.update-status; }
+                Action { x: parent.width - 189px; y: 7px; width: 189px; height: 44px; primary: true;
+                    text: Panel.checking ? "Проверка…" : "Проверить версию"; size: 14px;
+                    enabled: Panel.updates-enabled && !Panel.checking; clicked => {Panel.action("check");} }
+                ToggleRow { width: parent.width + 24px; y: 77px; text: "Проверять обновления";
+                    detail: "При запуске и каждые 6 часов через GitHub Releases.";
+                    active: Panel.check-updates && Panel.updates-enabled; enabled: Panel.updates-enabled;
+                    clicked => {Panel.action("updates");} }
+                Rectangle { y: 161px; width: parent.width; height: 1px; background: Colors.edge; }
+                Label { y: 183px; height: 32px; width: parent.width; text: "Память приложения"; font-weight: 630; font-size: 16px; }
+                Label { y: 183px; height: 32px; width: parent.width; text: Panel.memory;
+                    color: Colors.accent; font-weight: 650; font-size: 20px; horizontal-alignment: right; }
+                Caption { y: 221px; height: 23px; width: parent.width; text: Panel.process-info; }
+                Caption { y: 248px; height: 23px; width: parent.width; text: Panel.memory-info; }
+                Rectangle { y: 292px; width: parent.width; height: 1px; background: Colors.edge; }
+                AboutSlint { x: 0px; y: 311px; width: 198px; height: 96px; }
+                Caption { x: 223px; y: 307px; width: 325px; height: 90px;
+                    text: "Riff — независимый клиент для Deezer. Сервис управляет вашим аккаунтом, подпиской и доступом к музыке.";
+                    wrap: word-wrap; }
+            }
+
+        }
+        Action {
+            x: 28px; y: 500px; height: 40px; width: 171px; quiet: true; align-left: true;
+            ink: Colors.muted; text: "Выйти из Riff"; glyph: @image-url("assets/logout.svg");
+            clicked => {Panel.action("exit");}
+        }
+    }
+}
+
+export component AccountSheet inherits Rectangle {
+    private property <bool> setup: Panel.linking && !Panel.link-ready;
+    private property <bool> copied: false;
+    width: 790px; height: 465px;
+    background: Colors.black;
+    clip: true;
+    border-radius: 20px;
+    TouchArea {}
+    path := TextInput {
+        visible: false; read-only: true; text: Panel.link-path; accessible-role: none;
+    }
+    Image {
+        width: parent.width; height: parent.height;
+        source: Colors.covers ? @image-url("assets/covers.png") : @image-url("assets/graphite.png");
+        image-fit: cover; accessible-role: none;
+    }
+    Rectangle { background: @linear-gradient(90deg, Colors.scrim 0%, Colors.scrim 37%, Colors.transparent 69%); }
+    Wordmark { x: 37px; y: 30px; }
+    Action {
+        x: parent.width - 67px; y: 22px; width: 44px; round: true; glass: true;
+        label: "Закрыть"; glyph: @image-url("assets/close.svg"); clicked => {Panel.action("close");}
+    }
+    Heading {
+        x: 37px; y: 99px; width: 390px; height: 54px;
+        text: Panel.linked ? "Deezer подключён" : root.setup ? "Подключите Riff Link" : Panel.linking ? "Вход в браузере" : "Вход в Deezer";
+        font-size: 34px; font-weight: 720; letter-spacing: -0.8px;
+    }
+    Caption {
+        x: 39px; y: 154px; width: 314px; height: 66px; wrap: word-wrap;
+        text: Panel.linking || Panel.linked ? Panel.link-info : "На странице Deezer нажмите значок Google под формой входа. Для Family выберите свой профиль.";
+        font-size: 15px;
+    }
+    Action {
+        x: 39px; y: 240px; width: 307px; height: 48px;
+        text: Panel.linked ? "К музыке" : root.setup ? "Показать папку Riff Link" :
+            Panel.linking ? "Показать вкладку Deezer" : "Через Google в браузере";
+        primary: true; thick: true; enabled: !Panel.loading && !Panel.probing;
+        glyph: Panel.linked ? @image-url("assets/play.svg") : root.setup ? @image-url("assets/folder.svg") : @image-url("assets/external.svg");
+        clicked => {Panel.action(Panel.linked ? "close" : root.setup ? "link-folder" : "browser");}
+    }
+    Action {
+        x: 39px; y: 301px; width: 307px; height: 48px; glass: true;
+        text: root.setup ? (root.copied ? "Путь скопирован" : "Скопировать путь к папке") :
+            Panel.linked ? "Показать вкладку Deezer" : Panel.linking ? "Отменить вход" :
+            Panel.loading ? "Открываем Deezer…" : Panel.returning ? "Открыть сессию Deezer" : "Почта и пароль Deezer";
+        glyph: root.setup ? @image-url("assets/copy.svg") : Panel.linked ? @image-url("assets/external.svg") :
+            Panel.linking ? @image-url("assets/logout.svg") : @image-url("assets/mail.svg");
+        enabled: !Panel.loading && !Panel.probing;
+        clicked => {
+            if root.setup { path.select-all(); path.copy(); root.copied = true; }
+            else {Panel.action(Panel.linked ? "browser" : Panel.linking ? "unlink" : "login");}
+        }
+    }
+    if root.setup || Panel.linked : Action {
+        x: 39px; y: 363px; width: 307px; height: 44px; quiet: true;
+        text: Panel.linked ? "Отключить Riff Link" : "Отменить вход"; glyph: @image-url("assets/logout.svg"); size: 14px;
+        clicked => {Panel.action("unlink");}
+    }
+    if !root.setup && !Panel.linked : Caption {
+        x: 39px; y: 361px; width: 308px; height: 61px; font-size: 13px; wrap: word-wrap;
+        text: Panel.linking ? "Riff вернётся на передний план после входа. Можно нажать значок Riff Link в браузере." :
+            "В Chrome или Edge понадобится расширение Riff Link. Для музыки оставьте вкладку Deezer открытой.";
+    }
+}
+
+export global Dialog {
+    in-out property <bool> opened: false;
+    in-out property <string> heading;
+    in-out property <string> body;
+    in-out property <string> accept;
+    in-out property <string> cancel;
+    in-out property <bool> update;
+    in-out property <bool> sound;
+    callback choice(string);
+}
+
+export component Notice inherits Rectangle {
+    width: 470px;
+    height: Dialog.update ? 350px : 302px;
+    border-radius: 17px;
+    border-color: Colors.edge;
+    border-width: 1px;
+    background: Colors.base;
+    TouchArea {}
+    Rectangle {
+        x: 26px; y: 24px; width: 44px; height: 44px; border-radius: 12px; background: Colors.selected;
+        Image { x: 10px; y: 10px; width: 24px; height: 24px; colorize: Colors.accent;
+            source: Dialog.update ? @image-url("assets/down.svg") : Dialog.sound ? @image-url("assets/audio.svg") : @image-url("assets/external.svg"); }
+    }
+    Label { x: 84px; y: 19px; width: 360px; height: 55px; text: Dialog.heading; wrap: word-wrap; font-size: 21px; font-weight: 700; }
+
+    notes := ScrollView {
+        x: 26px; y: 88px; width: root.width - 52px; height: root.height - (Dialog.update ? 208px : 177px);
+        content-width: self.width - 16px;
+        content-height: max(self.height, description.preferred-height);
+        horizontal-scrollbar-policy: always-off;
+        description := Text {
+            x: 0px; y: 0px; text: Dialog.body; wrap: word-wrap; font-size: 14px;
+            width: notes.width - 18px; color: Colors.muted; vertical-alignment: top;
+        }
+    }
+    if Dialog.update : Action { x: 19px; y: 234px; height: 32px; width: 175px; text: "Пропустить версию"; quiet: true;
+        size: 13px; ink: Colors.muted; clicked => {Dialog.choice("skip");} }
+    if Dialog.update : Action { x: 276px; y: 234px; height: 32px; width: 175px; text: "Страница релиза"; quiet: true;
+        size: 13px; ink: Colors.accent; glyph: @image-url("assets/external.svg"); icon-size: 14px; clicked => {Dialog.choice("release");} }
+    Action { x: 26px; y: root.height - 68px; width: 151px; height: 44px; text: Dialog.cancel; clicked => {Dialog.choice("cancel");} }
+    Action { x: 188px; y: root.height - 68px; width: 256px; height: 44px; primary: true; text: Dialog.accept; clicked => {Dialog.choice("accept");} }
+}
+

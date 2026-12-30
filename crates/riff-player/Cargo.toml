@@ -1,0 +1,33 @@
+[package]
+name = "riff-player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+url.workspace = true
+riff-protocol.workspace = true
+base64 = "0.22"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", features = ["v3_24"] }
+webkit2gtk = { version = "3.1", features = ["v2_40"] }
+glib = "0.22"
+gio = "0.22"
+javascriptcore-rs = "2.1"
+async-channel = "2"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tao = "0.38"
+wry = "0.58.3"
+muda = "0.22"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString", "NSURL"] }
+
+[build-dependencies]
+winresource = "0.1"

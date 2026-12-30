@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Вход в Deezer через Riff</title>
+  <link rel="stylesheet" href="/riff/connect.css">
+  <script defer src="/riff/connect.js"></script>
+</head>
+<body>
+  <main>
+    <div class="brand">Riff <span>Link</span></div>
+    <h1 id="heading">Подключаем Riff</h1>
+    <p id="message" aria-live="polite">Проверяем расширение в этом браузере…</p>
+    <section id="setup" hidden>
+      <ol>
+        <li>В приложении Riff нажмите «Скопировать путь к папке».</li>
+        <li>Откройте в новой вкладке <code id="extensions">chrome://extensions</code> и включите режим разработчика.</li>
+        <li>Нажмите «Загрузить распакованное расширение» и вставьте путь к папке <strong>Riff Link</strong>. Затем вернитесь к этой вкладке.</li>
+      </ol>
+      <button id="retry">Продолжить после установки</button>
+    </section>
+    <p class="foot">Вход проходит на сайте Deezer. Расширение не запрашивает доступ к паролям и cookies.</p>
+  </main>
+</body>
+</html>

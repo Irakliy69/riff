@@ -1,0 +1,221 @@
+// Shared by the main window, mini player and native prompts.
+export global Colors {
+    in-out property <bool> covers;
+    in-out property <bool> reduced-motion;
+    out property <color> base: covers ? #18181a : #18181b;
+    out property <color> surface: covers ? #212123 : #101012;
+    out property <color> raised: covers ? #333336 : #29292e;
+    out property <color> hover: covers ? #3f3f42 : #36363d;
+    out property <color> pressed: #48484f;
+    out property <color> edge: #3a3a40;
+    out property <color> ink: #fafafa;
+    out property <color> muted: #bfbfc7;
+    out property <color> quiet: #aaaab3;
+    out property <color> accent: covers ? #ff7587 : #cb97ff;
+    out property <color> signal: covers ? #ff465e : #a23aff;
+    out property <color> fill: covers ? #cb2042 : #892be8;
+    out property <color> fill-hover: covers ? #db2247 : #952ef3;
+    out property <color> fill-down: covers ? #a91633 : #7023bf;
+    out property <color> selected: covers ? #512533 : #35204d;
+    out property <color> warning: #ffd1a4;
+    out property <color> switch-off: #53535b;
+    out property <color> white: #ffffff;
+    out property <color> black: #09090a;
+    out property <color> overlay: #1d1d21e8;
+    out property <color> lip: #ffffff24;
+    out property <color> dark-glass: #101013d9;
+    out property <color> transparent: #00000000;
+    out property <color> scrim: #08080be8;
+    out property <duration> feedback: reduced-motion ? 0ms : 140ms;
+    out property <length> radius: covers ? 11px : 8px;
+    out property <length> icon: 20px;
+    out property <string> family: "Onest";
+}
+
+export component Label inherits Text {
+    color: Colors.ink;
+    font-size: 15px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Caption inherits Label {
+    color: Colors.muted;
+    font-size: 14px;
+}
+
+export component Heading inherits Label {
+    font-size: 29px;
+    font-weight: 720;
+    letter-spacing: -0.65px;
+}
+
+export component Tap inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback clicked;
+    callback context;
+    out property <bool> hovered: area.has-hover && root.enabled;
+    out property <bool> down: area.pressed && root.enabled;
+    out property <bool> focused: focus.has-focus && root.enabled;
+    forward-focus: focus;
+    opacity: root.enabled ? 1 : 0.60;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.context();
+            }
+        }
+    }
+    focus := FocusScope {
+        width: 0;
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.Space || ev.text == Key.Return) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+export component Action inherits Tap {
+    in property <string> text;
+    in property <image> glyph;
+    in property <length> icon-size: Colors.icon;
+    in property <length> size: 15px;
+    in property <bool> primary;
+    in property <bool> quiet;
+    in property <bool> selected;
+    in property <bool> align-left;
+    in property <bool> round;
+    in property <bool> glass;
+    in property <bool> thick;
+    in property <color> ink: root.primary ? Colors.white : root.selected ? Colors.accent : Colors.ink;
+    label: root.text;
+    height: 44px;
+    border-radius: root.round ? self.height / 2 : Colors.radius;
+    border-width: root.focused ? 2px : root.glass ? 1px : 0;
+    border-color: root.focused ? Colors.white : Colors.lip;
+    background: root.primary ? (root.down ? Colors.fill-down : root.hovered ? Colors.fill-hover : Colors.fill)
+        : root.down ? Colors.pressed : root.hovered ? Colors.hover : root.selected ? Colors.selected
+        : root.glass ? Colors.overlay : root.quiet ? Colors.transparent : Colors.raised;
+    animate background { duration: root.down ? 0ms : Colors.feedback; easing: ease-out; }
+    HorizontalLayout {
+        padding-left: root.align-left ? 14px : 0px;
+        spacing: 10px;
+        alignment: root.align-left ? start : center;
+        if root.glyph.width > 0 : Image {
+            source: root.glyph;
+            width: root.icon-size;
+            image-fit: contain;
+            colorize: root.ink;
+            accessible-role: none;
+        }
+        if root.text != "" : Label {
+            text: root.text;
+            color: root.ink;
+            font-weight: root.thick ? 680 : 560;
+            font-size: root.size;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+export component ToggleRow inherits Tap {
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> active;
+    label: root.text + ". " + root.detail;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    height: 66px;
+    border-radius: Colors.radius;
+    border-color: Colors.accent;
+    border-width: self.focused ? 2px : 0px;
+    background: root.hovered ? Colors.raised : Colors.transparent;
+    animate background { duration: Colors.feedback; easing: ease-out; }
+    Label { x: 12px; y: 8px; height: 25px; width: parent.width - 80px; text: root.text; font-weight: 600; font-size: 16px; }
+    Caption { x: 12px; y: 34px; height: 22px; width: parent.width - 80px; text: root.detail; }
+    Rectangle {
+        x: parent.width - 56px; y: (parent.height - self.height)/2;
+        height: 25px; width: 44px; border-radius: 13px;
+        background: root.active ? Colors.fill : Colors.switch-off;
+        animate background { duration: Colors.feedback; easing: ease-out; }
+        Rectangle {
+            x: root.active ? 22px : 3px; y: 3px; width: 19px; height: 19px; border-radius: 10px;
+            background: Colors.white;
+            animate x { duration: Colors.feedback; easing: ease-out; }
+        }
+    }
+}
+
+export component Wordmark inherits Rectangle {
+    width: 112px;
+    height: 40px;
+    Image { x: 0px; y: 2px; width: 36px; height: 36px; source: @image-url("assets/brand.svg"); colorize: Colors.signal; }
+    Label {
+        x: 44px; y: 0px; height: parent.height;
+        font-size: 30px; font-weight: 800; letter-spacing: -1px; text: "Riff";
+    }
+}
+
+export component Segment inherits Rectangle {
+    in property <[string]> choices;
+    in property <int> active;
+    in property <int> disabled: -1;
+    callback select(int);
+    background: Colors.surface;
+    height: 46px; border-radius: Colors.radius + 3px;
+    for choice[i] in root.choices: Action {
+        x: 4px + i*(self.width + 2px); y: 4px;
+        width: (root.width - 6px) / root.choices.length - 2px;
+        height: parent.height - 8px;
+        size: 14px;
+        text: choice;
+        selected: root.active == i;
+        primary: root.active == i;
+        quiet: root.active != i;
+        accessible-checkable: true;
+        accessible-checked: self.selected;
+        enabled: root.disabled != i;
+        clicked => {root.select(i);}
+    }
+}
+
+export component ThemeOption inherits Tap {
+    in property <bool> selected;
+    in property <image> visual;
+    in property <color> accent;
+    in property <string> name;
+    in property <string> detail;
+    label: name;
+    accessible-checkable: true;
+    accessible-checked: self.selected;
+    width: 258px; height: 192px;
+    border-radius: 13px;
+    border-width: 2px;
+    border-color: self.focused ? Colors.white : self.selected ? root.accent : self.hovered ? Colors.muted : Colors.edge;
+    background: self.down ? Colors.hover : Colors.raised;
+    Rectangle {
+        x: 6px; y: 6px; width: root.width - 12px; height: 122px; clip: true; border-radius: 8px;
+        background: Colors.black;
+        Image { width: parent.width; height: parent.height; source: root.visual; image-fit: cover; }
+        Image { x: 15px; y: 16px; width: 33px; height: 33px; source: @image-url("assets/brand.svg"); colorize: root.accent; }
+    }
+    Label { x: 16px; y: 133px; height: 26px; width: root.width - 65px; font-size: 16px; font-weight: 650; text: root.name; }
+    Caption { x: 16px; y: 159px; height: 22px; width: root.width - 28px; font-size: 13px; text: root.detail; }
+    if root.selected : Rectangle {
+        width: 22px; height: 22px; x: root.width - 38px; y: 137px; border-radius: 11px;
+        background: Colors.fill;
+        Image { width: 16px; height: 16px; source: @image-url("assets/check.svg"); colorize: Colors.white; }
+    }
+}

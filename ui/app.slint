@@ -1,0 +1,189 @@
+import "fonts/Onest.ttf";
+
+import { Action, Label, Caption, Colors } from "controls.slint";
+export { Panel, Dialog } from "main.slint";
+
+export component Mini inherits Window {
+    title: "Riff Mini";
+    icon: @image-url("assets/riff.svg");
+    width: root.covers ? 356px : 420px;
+    height: root.covers ? 550px : 176px;
+    default-font-family: Colors.family;
+    no-frame: true;
+    always-on-top: root.pinned;
+    background: Colors.base;
+    in-out property <bool> covers <=> Colors.covers;
+    in-out property <bool> reduced-motion <=> Colors.reduced-motion;
+    in property <bool> pinned: true;
+    in property <string> track;
+    in property <string> artist;
+    in property <string> format;
+    in property <bool> lossless;
+    in property <bool> playing;
+    in property <bool> favorite;
+    in property <bool> seekable;
+    in property <string> elapsed;
+    in property <string> total;
+    in property <float> progress;
+    in property <float> duration-seconds;
+    in property <image> cover;
+    callback action(string);
+    callback seek(float);
+    callback drag;
+    private property <length> track-y: root.covers ? 373px : 16px;
+    private property <length> track-x: root.covers ? 23px : 98px;
+    private property <length> seek-y: root.covers ? 444px : 99px;
+    private property <length> buttons-y: root.covers ? 481px : 116px;
+    Rectangle {
+        width: parent.width; height: parent.height;
+        background: Colors.base;
+        border-width: 1px; border-color: Colors.edge;
+        TouchArea {
+            mouse-cursor: grab; enabled: true;
+            pointer-event(ev) => {if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down { root.drag(); }}
+        }
+        if root.covers : Image {
+            x: 21px; y: 13px; width: 23px; height: 23px;
+            source: @image-url("assets/brand.svg"); colorize: Colors.signal;
+        }
+        if root.covers : Label {
+            x: 49px; y: 11px; height: 26px; width: 48px; font-size: 17px;
+            font-weight: 720; text: "Riff";
+        }
+        Rectangle {
+            x: root.covers ? 22px : 16px; y: root.covers ? 49px : 16px;
+            width: root.covers ? 312px : 68px; height: self.width;
+            clip: true; border-radius: root.covers ? 10px : 7px;
+            background: Colors.raised;
+            if root.cover.width > 0 : Image {
+                width: parent.width; height: parent.height; image-fit: ImageFit.cover; source: root.cover;
+            }
+            if root.cover.width == 0 : Image {
+                width: parent.width; height: parent.height; image-fit: ImageFit.cover;
+                source: root.covers ? @image-url("assets/covers.png") : @image-url("assets/graphite.png");
+                source-clip-x: self.source.width - self.source.height;
+                source-clip-width: self.source.height;
+            }
+        }
+        Label {
+            x: root.track-x; y: root.track-y; height: 25px; width: root.covers ? 265px : 213px;
+            font-size: root.covers ? 19px : 17px; font-weight: 680; letter-spacing: -0.25px;
+            text: root.track == "" ? "Riff" : root.track;
+        }
+        Caption {
+            x: root.track-x; y: root.track-y + 26px; height: 21px;
+            width: root.covers ? 246px : 208px;
+            text: root.artist == "" && root.track == "" ? "Выберите трек в Deezer" : root.artist;
+        }
+        if root.format != "" : Label {
+            x: root.covers ? 103px : root.track-x;
+            y: root.covers ? 13px : root.track-y + 50px;
+            height: 21px; width: 136px; font-size: 12px; font-weight: 650;
+            color: root.lossless ? Colors.accent : Colors.warning; text: root.format;
+        }
+        Action {
+            x: root.width - 96px; y: root.covers ? 3px : 9px; width: 44px; height: 44px;
+            quiet: true; label: "Вернуться к плееру";
+            glyph: @image-url("assets/expand.svg"); clicked => {root.action("open");}
+        }
+        Action {
+            x: root.width - 51px; y: root.covers ? 3px : 9px; width: 44px; height: 44px;
+            quiet: true; label: "Закрыть мини-плеер";
+            ink: Colors.muted; glyph: @image-url("assets/close.svg"); clicked => {root.action("mini-close");}
+        }
+        Caption {
+            x: root.covers ? 22px : 287px; y: root.covers ? 455px : 60px;
+            width: root.covers ? 95px : 116px; height: 20px; font-size: 12px;
+            horizontal-alignment: root.covers ? left : right;
+            text: root.total == "" ? "" : root.covers ? root.elapsed : root.elapsed + " / " + root.total;
+        }
+        if root.covers : Caption { x: 239px; y: 455px; width: 95px; height: 20px; font-size: 12px;
+            text: root.total; horizontal-alignment: right; }
+        Rectangle {
+            x: root.covers ? 22px : 18px; y: root.seek-y; width: root.width - 2 * self.x;
+            height: 5px; background: Colors.switch-off; border-radius: 3px;
+            property <length> target: seek-area.pressed ? max(0px,min(self.width,seek-area.mouse-x)) : root.progress * self.width;
+            Rectangle {
+                x: 0px; height: 100%; width: max(0px,min(parent.width,parent.target));
+                border-radius: 3px; background: root.covers ? Colors.ink : Colors.signal;
+            }
+            if root.seekable && (seek-area.has-hover || key-area.has-focus || seek-area.pressed) : Rectangle {
+                height: 12px; width: 12px; y: -3.5px; x: max(0px, min(parent.width - 12px, parent.target - 6px));
+                border-radius: 6px; background: Colors.ink;
+            }
+            key-area := FocusScope {
+                enabled: root.seekable;
+                x: 0px; y: -10px; height: 25px; width: parent.width;
+                accessible-role: slider; accessible-label: "Перемотка";
+                accessible-value: root.elapsed;
+                key-pressed(ev) => {
+                    if ev.text == Key.LeftArrow || ev.text == Key.RightArrow {
+                        root.seek(max(0,min(1,root.progress + (ev.text == Key.RightArrow ? 5 : -5) / max(root.duration-seconds,1))));
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            seek-area := TouchArea {
+                x: 0px; y: -10px; height: 25px; width: parent.width; enabled: root.seekable; mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                        root.seek(max(0,min(1,self.mouse-x / self.width)));
+                    }
+                }
+            }
+        }
+        Action {
+            x: root.covers ? 297px : 10px; y: root.covers ? 377px : root.buttons-y + 2px;
+            width: 44px; quiet: true; label: "Мне нравится"; accessible-checkable: true; accessible-checked: root.favorite;
+            ink: root.favorite ? Colors.signal : Colors.muted; glyph: root.favorite ? @image-url("assets/liked.svg") : @image-url("assets/heart.svg");
+            clicked => {root.action("like");}
+        }
+        if root.covers : Action {
+            x: 12px; y: root.buttons-y + 2px; width: 44px;
+            quiet: true; ink: Colors.muted; label: "Текст песни";
+            glyph: @image-url("assets/lyrics.svg"); clicked => {root.action("lyrics");}
+        }
+        Action { x: parent.width/2 - 95px; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Предыдущий трек";
+            glyph: @image-url("assets/prev.svg"); icon-size: 22px; clicked => {root.action("prev");} }
+        Action { x: parent.width/2 - 24px; y: root.buttons-y; width: 48px; height: 48px; primary: true; round: true;
+            label: root.playing ? "Пауза" : "Слушать"; icon-size: 23px;
+            glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg");
+            clicked => {root.action("play");} }
+        Action { x: parent.width/2 + 51px; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Следующий трек";
+            glyph: @image-url("assets/next.svg"); icon-size: 22px; clicked => {root.action("next");} }
+        Action { x: root.width - 55px; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Настройки";
+            ink: Colors.muted; glyph: @image-url("assets/settings.svg"); clicked => {root.action("settings");} }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    title: "Riff";
+    tooltip: root.track == "" ? "Riff" : root.track;
+    icon: @image-url("assets/tray.png");
+    in property <bool> covers;
+    in property <bool> playing;
+    in property <bool> running;
+    in property <string> track;
+    callback action(string);
+    clicked => {root.action("show");}
+    Menu {
+        MenuItem { title: "Открыть Riff"; activated => {root.action("show");} }
+        MenuItem { title: "Мини-плеер"; enabled: root.running; activated => {root.action("mini");} }
+        MenuSeparator { }
+        MenuItem { title: root.playing ? "Пауза" : "Слушать"; activated => {root.action("play");} }
+        MenuItem { title: "Предыдущий трек"; enabled: root.running; activated => {root.action("prev");} }
+        MenuItem { title: "Следующий трек"; enabled: root.running; activated => {root.action("next");} }
+        MenuItem { title: "Мне нравится"; enabled: root.running; activated => {root.action("like");} }
+        MenuItem { title: "Текст песни"; enabled: root.running; activated => {root.action("lyrics");} }
+        MenuSeparator { }
+        MenuItem { title: "Звук и таймер сна"; activated => {root.action("sound");} }
+        MenuItem { title: "Настройки"; activated => {root.action("settings");} }
+        MenuItem { title: root.covers ? "Тема Графит" : "Тема Обложки"; activated => {root.action(root.covers ? "graphite" : "covers");} }
+        MenuItem { title: "О приложении"; activated => {root.action("about");} }
+        MenuSeparator { }
+        MenuItem { title: "Выйти из Riff"; activated => {root.action("exit");} }
+    }
+}
+
+export { Studio, Song, ReleaseCard } from "library.slint";

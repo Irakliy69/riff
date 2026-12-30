@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:">
+<title>Riff</title>
+<body>
+<script>
+(async () => {
+    const canStream = mime => typeof MediaSource === "function" && MediaSource.isTypeSupported(mime);
+    const result = {
+        exact: false, channels: 0, rate: 0, samples: 0, buffered: false, ready: false,
+        html: Boolean(document.createElement("audio").canPlayType("audio/flac")),
+        mseFlac: canStream("audio/flac"),
+        mseMp4: canStream('audio/mp4; codecs="flac"') || canStream('audio/mp4; codecs="fLaC"')
+    };
+    try {
+        // 4096 frames of digital silence with six deterministic test impulses.
+        // No real-time AudioContext, no output device and no network request.
+        const fixture = Uint8Array.from(atob("{{FLAC}}"), c => c.charCodeAt(0));
+        const context = new OfflineAudioContext(2, 4096, 44100);
+        const pcm = await context.decodeAudioData(fixture.buffer);
+        result.rate = pcm.sampleRate;
+        result.samples = pcm.length * pcm.numberOfChannels;
+        result.channels = pcm.numberOfChannels;
+        const expected = new Map([[0,1],[224,-32768],[225,32767],[4100,1234],[6553,-2717],[8191,-1]]);
+        result.exact = result.rate === 44100 && pcm.length === 4096 && pcm.numberOfChannels === 2;
+        for (let c=0; c<pcm.numberOfChannels; c++) {
+            const channel = pcm.getChannelData(c);
+            for (let i=0; i<channel.length; i++) {
+                if (channel[i] * 32768 !== (expected.get(2*i+c) || 0)) result.exact = false;
+            }
+        }
+    } catch { result.exact = false; }
+    // Test a real fragmented MP4 stream, not just the codec support string.
+    // The muted media element is never played. It only preloads local test data.
+    if (result.mseMp4) {
+        const media = new MediaSource();
+        const audio = new Audio();
+        document.body.appendChild(audio);
+        audio.muted = true;
+        audio.preload = "auto";
+        const blob = URL.createObjectURL(media);
+        const data = Uint8Array.from(atob("{{MP4}}"), c => c.charCodeAt(0));
+        await new Promise(resolve => {
+            const timeout = setTimeout(resolve, 4500);
+            function done() { clearTimeout(timeout); resolve(); }
+            audio.onerror = done;
+            audio.onloadeddata = () => {
+                result.ready = audio.readyState >= 2;
+                if (result.buffered) done();
+            };
+            media.onsourceopen = () => {
+                try {
+                    const mime = canStream('audio/mp4; codecs="flac"') ? 'audio/mp4; codecs="flac"' : 'audio/mp4; codecs="fLaC"';
+                    const buffer = media.addSourceBuffer(mime);
+                    buffer.onerror = done;
+                    buffer.onupdateend = () => {
+                        result.buffered = buffer.buffered.length > 0 && buffer.buffered.end(0) > 0.08;
+                        if (media.readyState === "open") media.endOfStream();
+                        if (result.ready) done();
+                    };
+                    buffer.appendBuffer(data);
+                } catch { done(); }
+            };
+            audio.src = blob;
+        });
+        URL.revokeObjectURL(blob);
+        audio.removeAttribute("src");
+        audio.load();
+    }
+    document.title = "RIFF:" + JSON.stringify(result);
+})();
+</script>

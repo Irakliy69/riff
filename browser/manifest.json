@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Riff Link",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "description": "Связывает одну выбранную вкладку музыкального плеера Deezer с Riff на этом компьютере.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0hmNiYJJEFETpFE62J0O4Arh6svyjdlpANs/S6jrqnUOVit3GT2/wPjzplzIznFF3cb1St4HIuDLxAJlBL9UK+Iiu5jrtWqNYasUhjqI25rTUphp98fQX+wk19J0Qo4w8OKX2lk40Pgi4lcGAkeP/kZ0wuEWRwAgBoIeLb2l0LQ7AHlJhlsnJNRj1Kzu0SL8NaoWVmFUc4jYI5DDdVyTIzI3j9CH+gVNP3s08jhSny0Yr4cOCvnFX/m//y+wDPMOVjd/s/+zxhiec7RgTLDUW54+ok62ydALPETEV92O0xmE0TYe3L/TyCsXq7Z3XUiuxX6a7apWlRr7BhEAl0ZWhwIDAQAB",
+  "icons": {
+    "32": "icon.png"
+  },
+  "action": {
+    "default_title": "Вернуться в Riff",
+    "default_icon": "icon.png"
+  },
+  "background": {
+    "service_worker": "service.js"
+  },
+  "permissions": [
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://www.deezer.com/*",
+    "https://deezer.com/*"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "http://127.0.0.1/*"
+    ]
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:*; base-uri 'none';"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.deezer.com/*",
+        "https://deezer.com/*"
+      ],
+      "js": [
+        "ready.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

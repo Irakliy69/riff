@@ -1,0 +1,538 @@
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Action, Label, Caption, Tap, Heading, Colors, Wordmark } from "controls.slint";
+import { Cover, PlayerStrip } from "player.slint";
+import { Panel, Dialog, AccountSheet, Preferences, Notice } from "main.slint";
+
+export struct Song {
+    title: string, artist: string, album: string, length: string, key: string, image: image,
+    liked: bool, available: bool, explicit: bool, local: bool,
+}
+export struct ReleaseCard { title: string, subtitle: string, art: image, artist: bool }
+
+component Input inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> value <=> edit.text;
+    in property <bool> search;
+    callback submit(string);
+    callback changed-value(string);
+    out property <bool> active: edit.has-focus;
+    public function activate() { edit.focus(); edit.select-all(); }
+    height: 44px;
+    background: edit.has-focus ? Colors.hover : Colors.raised;
+    border-radius: root.search ? 22px : Colors.radius;
+    border-color: edit.has-focus ? Colors.accent : Colors.transparent;
+    border-width: 1.5px;
+    forward-focus: edit;
+    property <length> offset: root.search ? 46px : 14px;
+    if root.search: Action {
+        x: 2px; height: 40px; width: 40px; quiet: true; round: true;
+        label: "Искать"; glyph: @image-url("assets/search.svg");
+        clicked => { if root.value != "" {root.submit(root.value);} else { edit.focus(); } }
+    }
+    if edit.text == "" && edit.preedit-text == "" : Caption {
+        x: root.offset; y: 1px; height: parent.height - 2px; width: parent.width - root.offset - 10px;
+        text: root.placeholder;
+    }
+    edit := TextInput {
+        x: root.offset; width: parent.width - root.offset - 40px; height: parent.height - 4px;
+        font-size: 15px; color: Colors.ink; single-line: true; vertical-alignment: center;
+        accessible-label: root.placeholder;
+        selection-background-color: Colors.fill; selection-foreground-color: Colors.white;
+        accepted => {root.submit(self.text);}
+        edited => {root.changed-value(self.text);}
+    }
+    if edit.text != "" : Action { x: parent.width - 39px; width: 36px; height: 36px;
+        quiet: true; round: true; label: "Очистить"; glyph: @image-url("assets/close.svg");
+        icon-size: 15px; clicked => { edit.text = ""; edit.focus(); root.changed-value(""); } }
+}
+
+component SongRow inherits Rectangle {
+    in property <Song> song;
+    in property <bool> current;
+    in property <bool> playing;
+    in property <int> number;
+    callback play;
+    callback like;
+    callback menu;
+    height: 60px;
+    border-radius: Colors.radius;
+    background: hit.down ? Colors.hover : hit.hovered || like.hovered || more.hovered ? Colors.raised
+        : root.current ? Colors.selected : Colors.transparent;
+    hit := Tap {
+        label: root.song.title + " — " + root.song.artist;
+        width: parent.width - 154px; height: parent.height; x: 0px;
+        border-width: self.focused ? 1px : 0px; border-radius: Colors.radius; border-color: Colors.accent;
+        clicked => {root.play();}
+        context => {root.menu();}
+    }
+    if !hit.hovered && !root.current : Caption {
+        x: 2px; width: 37px; text: root.number; font-size: 13px;
+        horizontal-alignment: center; color: Colors.quiet;
+    }
+    if hit.hovered || root.current : Image {
+        x: 12px; height: 17px; width: 17px;
+        source: root.current && root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg");
+        colorize: root.current ? Colors.accent : Colors.ink;
+    }
+    Cover { x: 43px; width: 44px; height: 44px; art: root.song.image; }
+    Rectangle {
+        x: 101px; width: parent.width * 0.47 - 110px; height: 48px;
+        Label { y: 2px; width: parent.width; height: 24px; text: root.song.title;
+            color: root.current ? Colors.accent : Colors.ink; font-size: 15px; font-weight: 580; }
+        Caption { x: root.song.explicit ? 21px : 0px; y: 26px; width: parent.width - self.x;
+            height: 20px; font-size: 13px; text: root.song.artist; }
+        if root.song.explicit: Rectangle {
+            x: 0px; y: 29px; width: 15px; height: 14px; background: Colors.muted; border-radius: 3px;
+            Label { text: "E"; font-size: 10px; font-weight: 750; color: Colors.surface; }
+        }
+    }
+    Caption {
+        x: parent.width * 0.47 + 10px; width: parent.width - self.x - 164px;
+        text: root.song.album; font-size: 14px;
+    }
+    like := Action {
+        x: parent.width - 153px; width: 42px; quiet: true;
+        glyph: root.song.liked ? @image-url("assets/liked.svg") : @image-url("assets/heart.svg");
+        icon-size: 18px; ink: root.song.liked ? Colors.signal : Colors.quiet;
+        label: root.song.liked ? "Убрать из любимых" : "Добавить в любимые";
+        clicked => {root.like();}
+    }
+    Caption { x: parent.width - 112px; width: 65px; horizontal-alignment: center;
+        text: root.song.length; font-size: 13px; }
+    more := Action { x: parent.width - 45px; width: 42px; quiet: true; label: "Действия с треком";
+        glyph: @image-url("assets/more.svg"); clicked => {root.menu();} }
+}
+
+component Feature inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> label;
+    in property <image> cover;
+    in property <color> tint;
+    in property <bool> cycle;
+    in property <bool> can-play;
+    in property <bool> liked;
+    callback action(string);
+    height: Colors.covers ? 258px : 228px;
+    border-radius: Colors.covers ? 19px : 14px;
+    clip: true;
+    background: @linear-gradient(112deg, Colors.raised, root.tint);
+    Rectangle { width: parent.width; height: parent.height;
+        background: @linear-gradient(90deg, Colors.dark-glass, Colors.transparent 87%); }
+    property <length> inset: root.width < 735px ? 22px : 30px;
+    property <length> area: root.width - root.height - root.inset - 26px;
+    HorizontalLayout {
+        x: root.inset; y: 20px; height: 22px; alignment: start; spacing: 8px;
+        Image { width: 18px; source: @image-url("assets/audio.svg"); colorize: Colors.accent; }
+        Label { text: root.label; font-weight: 600; font-size: 14px; color: Colors.accent; }
+    }
+    Heading {
+        x: root.inset; y: 46px; height: root.height - 154px; width: root.area;
+        font-size: root.title.character-count > 23 ? 28px : root.area < 430px ? 34px : Colors.covers ? 45px : 40px;
+        letter-spacing: -0.8px; text: root.title; wrap: word-wrap; overflow: elide;
+    }
+    Caption { x: root.inset; y: parent.height - 106px; width: root.area; height: 26px;
+        text: root.subtitle; font-size: 16px; }
+    Action {
+        x: root.inset; y: parent.height - 66px; width: 149px; height: 44px;
+        primary: true; round: true; enabled: root.can-play;
+        text: "Слушать"; glyph: @image-url("assets/play.svg"); icon-size: 17px;
+        clicked => {root.action("hero");}
+    }
+    if root.cycle : Action {
+        x: root.inset + 161px; y: parent.height - 66px;
+        glass: true; round: true; width: 44px;
+        label: root.liked ? "Убрать из любимых" : "Добавить в любимые";
+        glyph: root.liked ? @image-url("assets/liked.svg") : @image-url("assets/heart.svg");
+        ink: root.liked ? Colors.accent : Colors.white; clicked => {root.action("hero-like");}
+    }
+    if root.cycle : Action {
+        x: root.area - 64px; y: parent.height - 66px; width: 44px; quiet: true; round: true;
+        label: "Назад в чарте"; glyph: @image-url("assets/left.svg"); clicked => {root.action("hero-back");}
+    }
+    if root.cycle : Action {
+        x: root.area - 18px; y: parent.height - 66px; width: 44px; quiet: true; round: true;
+        label: "Дальше в чарте"; glyph: @image-url("assets/right.svg"); clicked => {root.action("hero-forward");}
+    }
+    Cover { x: parent.width - self.width - 20px; y: 18px; width: parent.height - 36px;
+        height: self.width; art: root.cover; accent: true; }
+}
+
+export component Studio inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "Riff";
+    icon: @image-url("assets/riff.svg");
+    preferred-width: 1220px; preferred-height: 794px;
+    min-width: 928px; min-height: 620px;
+    default-font-family: Colors.family;
+    background: Colors.base;
+    in-out property <bool> covers <=> Colors.covers;
+    in-out property <bool> reduced-motion <=> Colors.reduced-motion;
+    in property <int> nav;
+    in property <string> heading;
+    in property <string> subtitle;
+    in property <string> section;
+    in property <string> empty-text;
+    in property <string> empty-action;
+    in property <string> status;
+    in property <string> account;
+    in property <bool> connected;
+    in property <bool> busy;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <[Song]> rows;
+    in property <[ReleaseCard]> cards;
+    in property <[string]> lists;
+    in property <int> card-mode;
+    in property <int> active-list: -1;
+    in property <int> page-offset;
+    in property <int> total-rows;
+    in property <int> card-offset;
+    in property <int> total-cards;
+    in property <string> featured-title;
+    in property <string> featured-artist;
+    in property <string> featured-label;
+    in property <image> featured-cover;
+    in property <color> featured-tint: Colors.selected;
+    in property <bool> featured-like;
+    in property <bool> has-feature;
+    in property <string> current-key;
+    in property <string> track-title;
+    in property <string> track-artist;
+    in property <string> track-format;
+    in property <image> track-art;
+    in property <bool> playing;
+    in property <bool> favorite;
+    in property <bool> shuffle;
+    in property <int> repeat-mode;
+    in property <float> progress;
+    in property <float> duration-seconds;
+    in property <float> volume: 1;
+    in property <string> elapsed;
+    in property <string> total;
+    in property <bool> seekable;
+    in property <bool> local;
+    in property <bool> queued;
+    in property <bool> can-scan;
+    in-out property <string> query;
+    in-out property <int> menu-row: -1;
+    in-out property <int> modal;
+    in-out property <string> list-name;
+    in-out property <string> list-error;
+    callback action(string);
+    callback item(string, int);
+    callback search(string);
+    callback typing(string);
+    callback playlist(string,int);
+    callback position(float);
+    callback loudness(float);
+    private property <length> side: root.width < 1050px ? 188px : 216px;
+    private property <length> pad: root.width < 1050px ? 20px : 30px;
+    private property <length> area: root.width - root.side - 2 * root.pad;
+    out property <int> columns: max(3, min(root.covers ? 6 : 8, floor((root.area + 18px) / (root.covers ? 204px : 167px))));
+    private property <length> tile-side: (root.area - 18px * (root.columns - 1)) / root.columns;
+    private property <length> feature-height: !root.has-feature ? 0px : root.covers ? 258px : 228px;
+    private property <length> shelf-top: root.has-feature ? root.feature-height + 22px : root.nav == 1 ? 76px : 0px;
+    private property <length> list-top: root.cards.length > 0 ? root.shelf-top + root.tile-side + 139px :
+        root.has-feature ? root.feature-height + 24px : root.nav == 0 ? 0px : 80px;
+    private property <length> list-y: root.list-top + (root.section == "" ? 0px : 49px);
+    out property <bool> search-active: query-box.active;
+    out property <bool> overlay-open: root.modal > 0 || Panel.page == 0 || Dialog.opened;
+    out property <float> scroll-value: -page.content-y / 1px;
+    keyboard-target := FocusScope { width: 0px; height: 0px; }
+    public function scroll-top() { page.content-y = 0px; }
+    public function restore-scroll(value:float) {
+        page.content-y = -min(max(0px,page.content-height - page.height),max(0px,value * 1px));
+    }
+    public function scroll-rows() { root.restore-scroll(max(0px,root.list-top - 8px) / 1px); }
+    public function focus-search() { query-box.activate(); }
+    public function leave-search() { if query-box.active {keyboard-target.focus();} }
+    public function dismiss() { root.modal = 0; root.menu-row = -1; root.list-error = ""; }
+    function new-list(row:int) {
+        root.menu-row = row; root.list-name = ""; root.list-error = ""; root.modal = 3;
+    }
+
+    Rectangle {
+        x: 0px; y: 0px; width: root.side; height: root.height - strip.height;
+        background: Colors.surface;
+        Wordmark { x: 24px; y: 20px; }
+        for item[i] in [
+            {index: 0, name:"Главная", glyph:@image-url("assets/home.svg"), command:"home"},
+            {index: 2, name:"Любимые треки", glyph:@image-url("assets/heart.svg"), command:"favorites"},
+            {index: 3, name:"История", glyph:@image-url("assets/clock.svg"), command:"history"},
+            {index: 6, name:"Мои FLAC", glyph:@image-url("assets/folder.svg"), command:"files"},
+            {index: 4, name:"Очередь", glyph:@image-url("assets/queue.svg"), command:"queue"}
+        ] : Action {
+            x: 12px; y: 82px + i * 47px; height: 42px; width: parent.width - 24px;
+            text: item.name; glyph: item.glyph; icon-size: 19px; quiet: true;
+            align-left: true; selected: Panel.page < 0 && root.nav == item.index; ink: self.selected ? Colors.accent : Colors.muted; size: 14px;
+            clicked => { root.action(item.command); }
+        }
+        Rectangle { y: 328px; width: parent.width - 48px; height: 1px; background: Colors.edge; }
+        Label { x: 25px; y: 341px; height: 42px; width: parent.width - 77px; text: "Плейлисты"; font-weight: 650; }
+        Action { x: parent.width - 53px; width: 39px; y: 341px; height: 42px; glyph: @image-url("assets/add.svg");
+            label: "Создать плейлист"; quiet: true; clicked => {root.new-list(-1);} }
+        ScrollView {
+            x: 12px; y: 386px; width: parent.width - 24px; height: max(56px,parent.height - 454px);
+            content-height: max(self.height,root.lists.length * 40px + 48px);
+            horizontal-scrollbar-policy: always-off;
+            for name[i] in root.lists : Tap {
+                x: 0px; y: i * 40px; width: root.side - 31px; height: 38px; label: name;
+                background: self.hovered ? Colors.hover : root.active-list == i ? Colors.raised : Colors.transparent;
+                border-radius: Colors.radius; border-color: Colors.accent; border-width: self.focused ? 1px : 0px;
+                Image { x: 14px; width: 17px; height: 17px; colorize: Colors.muted; source: @image-url("assets/playlist.svg"); }
+                Label { x: 41px; width: parent.width - 47px; text: name; font-size: 14px;
+                    color: root.active-list == i ? Colors.ink : Colors.muted; }
+                clicked => {root.item("list",i);}
+            }
+            Action { x: 0px; y: root.lists.length * 40px; width: root.side - 30px; text: "Из Deezer";
+                glyph: @image-url("assets/library.svg"); icon-size: 17px; size: 14px; selected: root.nav == 8;
+                align-left: true; quiet: true; clicked => {root.action("profile-lists");} }
+        }
+        Action {
+            x: 12px; y: parent.height - 57px; width: parent.width - 24px; quiet: true; align-left: true;
+            selected: Panel.page > 0; glyph: @image-url("assets/gear.svg"); icon-size: 19px;
+            size: 14px; text: "Настройки"; clicked => {root.action("settings");}
+        }
+    }
+
+    Rectangle {
+        x: root.side; y: 0px; width: root.width - root.side; height: 80px;
+        Action { x: root.pad - 9px; width: 38px; quiet: true; round: true; label: "Назад";
+            glyph: @image-url("assets/left.svg"); enabled: root.can-back || Panel.page > 0; clicked => {root.action(Panel.page > 0 ? "back" : "back-page");} }
+        Action { x: root.pad + 33px; width: 38px; quiet: true; round: true; label: "Вперёд";
+            glyph: @image-url("assets/right.svg"); enabled: root.can-forward; clicked => {root.action("forward-page");} }
+        query-box := Input {
+            x: root.pad + 92px; width: min(460px, root.area - 371px); search: true;
+            placeholder: "Трек, альбом или исполнитель";
+            value <=> root.query;
+            submit(q) => {if !q.is-empty {root.leave-search(); root.search(q);}}
+            changed-value(q) => {root.typing(q);}
+        }
+        Action { x: parent.width - root.pad - 228px; width: 44px; quiet: true; round: true;
+            glyph: @image-url("assets/appearance.svg"); label: "Оформление"; clicked => {root.action("appearance");} }
+        Action { x: parent.width - root.pad - 176px; width: 44px; quiet: true; round: true;
+            glyph: @image-url("assets/lossless.svg"); ink: Colors.accent; label: "Звук и FLAC"; clicked => {root.action("sound");} }
+        Action { x: parent.width - root.pad - 121px; width: 121px; round: true; glyph: @image-url("assets/profile.svg");
+            text: root.account; icon-size: 17px; size: 14px; glass: true; clicked => {root.action("account");} }
+    }
+
+    if Panel.page > 0 : Preferences {
+        x: root.side; y: 80px; width: root.width - root.side; height: root.height - strip.height - 80px;
+    }
+    page := ScrollView {
+        visible: Panel.page <= 0;
+        x: root.side; y: 80px; width: root.width - root.side; height: root.height - strip.height - 80px;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.width;
+        content-height: max(self.height,root.list-y + root.rows.length * 61px + (root.total-rows > root.rows.length ? 98px : 35px));
+        Rectangle {
+            x: root.pad; y: 0px; width: root.area; height: page.content-height;
+            if root.has-feature : Feature {
+                x: 0px; y: 0px;
+                width: parent.width; height: root.feature-height;
+                title: root.featured-title; subtitle: root.featured-artist; label: root.featured-label;
+                cover: root.featured-cover; tint: root.featured-tint; liked: root.featured-like;
+                cycle: root.nav == 0; can-play: root.rows.length > 0;
+                action(cmd) => {root.action(cmd);}
+            }
+            if !root.has-feature && root.nav != 0 : Rectangle {
+                x: 0px; y: 5px; width: parent.width; height: 62px;
+                Heading { x: 0px; y: 0px; height: 36px; width: parent.width - 255px; text: root.heading; }
+                Caption { x: 0px; y: 39px; height: 23px; width: parent.width - 205px; text: root.subtitle; }
+                if root.rows.length > 0 && root.nav != 6 : Action {
+                    x: parent.width - (root.nav == 5 || root.nav == 4 ? 198px : 145px); y: 5px; width: 145px;
+                    primary: true; round: true; text: "Слушать"; glyph: @image-url("assets/play.svg"); icon-size: 16px;
+                    clicked => {root.item("play",0);}
+                }
+                if root.nav == 6 : Action {
+                    x: parent.width - 184px; y: 5px; width: 184px; text: "Добавить FLAC"; glyph: @image-url("assets/add.svg");
+                    primary: true; enabled: root.can-scan; clicked => {root.action("pick-files");}
+                }
+                if root.nav == 5 || (root.nav == 4 && root.rows.length > 0) : Action {
+                    x: parent.width - 44px; y: 5px; width:44px; quiet:true; glyph:@image-url("assets/trash.svg");
+                    label: root.nav == 5 ? "Удалить плейлист" : "Очистить очередь";
+                    clicked => {root.modal=4;}
+                }
+            }
+
+            if root.cards.length > 0 : Rectangle {
+                x: 0px; y: root.shelf-top; width: parent.width; height: root.tile-side + 116px;
+                HorizontalLayout {
+                    x: -9px; y: 0px; height: 44px; width: parent.width - 110px; alignment: start; spacing: 5px;
+                    for name[i] in ["Альбомы","Плейлисты","Артисты"] : Action {
+                        width: i == 1 ? 126px : 114px; height: 42px; quiet: true; text: name; selected: root.card-mode == i;
+                        ink: self.selected ? Colors.ink : Colors.muted;
+                        size: self.selected ? 19px : 16px; thick: self.selected;
+                        clicked => {root.item("section",i);}
+                    }
+                }
+                Action { x: parent.width - 85px; y: 0px; width: 39px; quiet: true; round: true;
+                    glyph: @image-url("assets/left.svg"); label:"Предыдущие"; enabled: root.card-offset > 0;
+                    clicked => {root.item("shelf",-root.columns);} }
+                Action { x: parent.width - 39px; y: 0px; width: 39px; quiet: true; round:true;
+                    glyph: @image-url("assets/right.svg"); label:"Следующие"; enabled: root.card-offset + root.columns < root.total-cards;
+                    clicked => {root.item("shelf",root.columns);} }
+                for card[i] in root.cards : Tap {
+                    visible: i < root.columns;
+                    x: i * (root.tile-side + 18px); y: 57px; width: root.tile-side; height: self.width + 54px;
+                    border-color: Colors.accent; border-width: self.focused ? 2px : 0px; border-radius: Colors.radius;
+                    label: card.title; clicked => {root.item("card",i);}
+                    Cover { x: 0px; y: 0px; width: parent.width; height: self.width;
+                        art: card.art; circular: card.artist; }
+                    if self.hovered: Rectangle {
+                        x: parent.width - 53px; y: parent.width - 53px; height: 41px; width: 41px;
+                        border-radius: 21px; background: Colors.dark-glass;
+                        Image { width: 18px; height: 18px; colorize: Colors.white; source:@image-url("assets/right.svg"); }
+                    }
+                    Label { x: 0px; y: parent.width + 8px; width: parent.width; height: 22px; font-weight: 600;
+                        text: card.title; horizontal-alignment: card.artist ? center : left; }
+                    Caption { x: 0px; y: parent.width + 31px; width: parent.width; height: 20px; font-size: 13px;
+                        text: card.subtitle; horizontal-alignment: card.artist ? center : left; }
+                }
+            }
+            if root.section != "" : Label {
+                y: root.list-top; height: 32px; width: parent.width;
+                text: root.section; font-size: 22px; font-weight: 680; letter-spacing: -0.35px;
+            }
+            for row[i] in root.rows : SongRow {
+                x: -6px; y: root.list-y + i * 61px;
+                width: parent.width + 12px;
+                song: row; current: row.key == root.current-key; playing: root.playing;
+                number: root.page-offset + i + 1;
+                play => {
+                    if self.current {root.action("play");}
+                    else {root.item("play",i);}
+                }
+                like => { root.item("favorite",i); }
+                menu => { root.leave-search(); root.menu-row = i; root.modal = 1; }
+            }
+            if root.total-rows > root.rows.length : HorizontalLayout {
+                y: root.list-y + root.rows.length * 61px + 18px; height: 44px;
+                spacing: 12px; alignment: center;
+                Action { width: 44px; enabled: root.page-offset > 0; label:"Назад"; glyph:@image-url("assets/left.svg"); clicked => {root.item("rows",-1);} }
+                Caption { text: (root.page-offset + 1) + " – " + (root.page-offset + root.rows.length) + " из " + root.total-rows; }
+                Action { width: 44px; enabled: root.page-offset + root.rows.length < root.total-rows; label:"Вперёд";
+                    glyph:@image-url("assets/right.svg"); clicked => {root.item("rows",1);} }
+            }
+            if root.rows.length == 0 && root.cards.length == 0 && !root.busy : Rectangle {
+                x: 0px; y: 110px; width: parent.width; height: 220px;
+                Image { y: 0px; width: 52px; height: 52px; colorize: Colors.accent;
+                    source: root.nav == 6 ? @image-url("assets/folder.svg") : root.nav == 2 ? @image-url("assets/heart.svg") : @image-url("assets/brand.svg"); }
+                Label { width: min(470px,parent.width); y: 72px; height: 55px; text: root.empty-text; font-size: 17px;
+                    horizontal-alignment: center; wrap: word-wrap; }
+                if root.empty-action != "" : Action { width: 210px; y: 152px; text: root.empty-action; primary: true;
+                    clicked => {root.action("empty");} }
+            }
+            if root.busy : Rectangle {
+                x: 0px; y: 65px; width: parent.width; height: 156px;
+                Image { y: 10px; width: 52px; height: 52px; colorize: Colors.signal; source: @image-url("assets/brand.svg"); }
+                Caption { y: 86px; height: 34px; width: parent.width; text: "Загружаем музыку…"; horizontal-alignment: center; }
+            }
+        }
+    }
+    strip := PlayerStrip {
+        x: 0px; y: root.height - self.height; width: root.width;
+        track: root.track-title; artist: root.track-artist; cover: root.track-art;
+        format: root.track-format; playing: root.playing; favorite: root.favorite;
+        shuffle: root.shuffle; repeat-mode: root.repeat-mode; active-queue: root.nav == 4;
+        elapsed: root.elapsed; total: root.total; progress: root.progress; seconds: root.duration-seconds;
+        seekable: root.seekable; volume: root.volume; local: root.local; has-queue:root.queued;
+        action(cmd) => {root.action(cmd);}
+        position(f) => {root.position(f);}
+        loudness(f) => {root.loudness(f);}
+    }
+
+    if root.status != "" && root.modal == 0 && Panel.page != 0 : Rectangle {
+        x: root.side + root.pad; y: root.height - strip.height - 65px; width: root.area; height: 51px;
+        background: Colors.raised; border-color: Colors.edge; border-width: 1px; border-radius: 10px;
+        Label { x: 18px; width: parent.width - 73px; height: parent.height; font-size: 14px; wrap: word-wrap; text: root.status; }
+        Action { x: parent.width - 47px; y: 4px; width: 42px; height: 42px; quiet: true; label: "Скрыть сообщение";
+            glyph: @image-url("assets/close.svg"); clicked => {root.action("clear");} }
+    }
+
+    if root.modal > 0 : Rectangle {
+        width: parent.width; height: parent.height;
+        background: root.modal == 1 ? Colors.transparent : Colors.dark-glass;
+        TouchArea { clicked => {root.dismiss();} }
+        Rectangle {
+            width: root.modal == 1 ? 291px : 389px;
+            height: root.modal == 1 ? 65px + 43px * (root.nav == 4 || root.nav == 5 || root.nav == 6 ? 7 : 6) :
+                root.modal == 2 ? 413px : 239px;
+            x: root.modal == 1 ? root.width - root.pad - self.width : (root.width - self.width) / 2;
+            y: root.modal == 1 ? max(12px,min(root.height - strip.height - self.height - 8px,
+                126px + root.list-y + root.menu-row * 61px + page.content-y)) : (root.height - self.height) / 2;
+            border-width: 1px; border-color: Colors.edge; border-radius: 14px; background: root.modal == 1 ? Colors.raised : Colors.base;
+            drop-shadow-blur: 24px; drop-shadow-color: #00000066; drop-shadow-offset-y: 6px;
+            TouchArea {}
+            Label { x: 22px; y: 12px; height: 36px; width: parent.width - 80px; font-size: root.modal == 1 ? 16px : 19px; font-weight: 660;
+                text: root.modal == 1 ? root.rows[root.menu-row].title : root.modal == 2 ? "Добавить в плейлист"
+                    : root.modal == 3 ? "Новый плейлист" : root.nav == 5 ? "Удалить плейлист?" : "Очистить очередь?"; }
+            Action { x: parent.width - 55px; y: 11px; width: 40px; height: 40px; quiet: true;
+                label: "Закрыть"; glyph: @image-url("assets/close.svg"); clicked => {root.dismiss();} }
+            if root.modal == 1 : Rectangle {
+                x: 8px; y: 53px; width: parent.width - 16px; height: parent.height - 58px;
+                for op[i] in [
+                    {label:"Слушать дальше", name:"next-up", icon:@image-url("assets/next.svg")},
+                    {label:"Добавить в очередь", name:"enqueue", icon:@image-url("assets/queue.svg")},
+                    {label:"Добавить в плейлист", name:"to-list", icon:@image-url("assets/playlist.svg")},
+                    {label:root.rows[root.menu-row].liked ? "Убрать из любимых" : "В любимые треки", name:"favorite", icon:@image-url("assets/heart.svg")},
+                    {label:"К альбому", name:"album", icon:@image-url("assets/disc.svg")},
+                    {label:"К исполнителю", name:"artist", icon:@image-url("assets/profile.svg")},
+                    {label:root.nav == 4 ? "Убрать из очереди" : root.nav == 6 ? "Убрать из библиотеки" : "Убрать из плейлиста", name:"remove", icon:@image-url("assets/trash.svg")}
+                ] : Action {
+                    y: i * 43px; width: parent.width; height: 41px; size: 14px; icon-size: 18px; text: op.label; glyph: op.icon;
+                    visible: i != 6 || (root.nav == 4 || root.nav == 5 || root.nav == 6);
+                    enabled: (i != 4 && i != 5) || root.rows[root.menu-row].available;
+                    quiet: true; align-left: true;
+                    clicked => {
+                        if op.name == "to-list" {root.modal = 2;}
+                        else { root.item(op.name,root.menu-row); root.dismiss(); }
+                    }
+                }
+            }
+            if root.modal == 2 : ScrollView {
+                x: 18px; y: 75px; width: parent.width - 36px; height: parent.height - 96px;
+                content-height: max(self.height, (root.lists.length + 1) * 47px);
+                horizontal-scrollbar-policy: always-off;
+                Action { x: 0px; y: 0px; width: 332px; align-left: true; quiet: true; ink: Colors.accent;
+                    text: "Создать плейлист"; glyph: @image-url("assets/add.svg"); clicked => {root.new-list(root.menu-row);} }
+                for name[i] in root.lists : Tap {
+                    x: 0px; y: (i + 1)*47px; width: 332px; height: 43px; label: name; border-radius: Colors.radius;
+                    background: self.hovered || self.focused ? Colors.raised : Colors.transparent;
+                    Label { x: 16px; width: parent.width - 28px; text: name; }
+                    clicked => {root.item("add-list",i);}
+                }
+            }
+            if root.modal == 3 : Input {
+                x: 23px; y: 74px; width: 343px; value <=> root.list-name; placeholder: "Название плейлиста";
+                init => {self.activate();}
+                submit(name) => {root.playlist(name,root.menu-row);}
+            }
+            if root.modal == 3 && root.list-error != "" : Caption { x: 24px; y: 121px; width: 342px; height: 32px; text: root.list-error; color: Colors.warning; }
+            if root.modal == 4 : Caption {
+                x: 23px; y: 69px; width: 342px; height: 68px; wrap: word-wrap;
+                text: root.nav == 5 ? "Плейлист исчезнет только из Riff. Файлы и музыка в Deezer сохранятся." :
+                    "Будут удалены треки из очереди Riff. Избранное и плейлисты сохранятся.";
+            }
+            if root.modal >= 3 : Action { x: 23px; y: 169px; width: 137px; text: "Отмена"; clicked => {root.dismiss();} }
+            if root.modal >= 3 : Action { x: 172px; y: 169px; width: 194px; primary: true;
+                text: root.modal == 3 ? "Создать" : root.nav == 5 ? "Удалить" : "Очистить";
+                clicked => { if root.modal == 3 {root.playlist(root.list-name,root.menu-row);}
+                    else {root.action("delete");root.dismiss();} } }
+        }
+    }
+
+    if Panel.page == 0 : Rectangle {
+        width: root.width; height: root.height;
+        background: Colors.dark-glass;
+        TouchArea { clicked => {Panel.action("close");} }
+        AccountSheet {}
+    }
+    if Dialog.opened : Rectangle {
+        width: root.width; height: root.height;
+        background: Colors.dark-glass;
+        TouchArea { clicked => {Dialog.choice("cancel");} }
+        Notice {}
+    }
+}

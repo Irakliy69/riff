@@ -1,0 +1,169 @@
+import { Label, Caption, Action, Tap, Colors } from "controls.slint";
+
+export component Cover inherits Rectangle {
+    in property <image> art;
+    in property <bool> circular;
+    in property <bool> hover;
+    in property <bool> accent;
+    background: root.accent ? Colors.selected : Colors.raised;
+    border-radius: root.circular ? root.width / 2 : min(Colors.radius,root.width / 6);
+    clip: true;
+    if root.art.width > 0: Image {
+        width: parent.width; height: parent.height;
+        image-fit: cover; source: root.art;
+        accessible-role: none;
+    }
+    if root.art.width == 0: Image {
+        width: parent.width * 0.45; height: self.width;
+        image-fit: contain; colorize: root.accent ? Colors.accent : Colors.quiet;
+        source: @image-url("assets/brand.svg"); accessible-role: none;
+    }
+    if root.hover : Rectangle {
+        background: Colors.dark-glass;
+        Image { width: min(22px,parent.width * 0.6); height: self.width;
+            colorize: Colors.white; source: @image-url("assets/play.svg"); }
+    }
+}
+
+export component Scrubber inherits FocusScope {
+    in property <float> value;
+    in property <float> step: 0.05;
+    in property <string> label;
+    in property <bool> interactive: true;
+    in property <bool> plain;
+    callback changed-value(float);
+    private property <float> ratio: area.pressed ? max(0, min(1, area.mouse-x / self.width)) :
+        max(0, min(1, root.value));
+    accessible-role: slider; accessible-label: root.label;
+    accessible-value: round(root.ratio * 100) + "%";
+    accessible-enabled: root.interactive;
+    enabled: root.interactive;
+    key-pressed(ev) => {
+        if ev.text == Key.LeftArrow || ev.text == Key.RightArrow {
+            root.changed-value(max(0,min(1,root.value + (ev.text == Key.RightArrow ? root.step : -root.step))));
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        height: 5px;
+        width: root.width;
+        background: Colors.switch-off;
+        border-radius: 3px;
+        Rectangle {
+            x: 0px; width: root.ratio * parent.width; height: parent.height;
+            border-radius: 3px;
+            background: area.has-hover || area.pressed ? Colors.accent : root.plain || Colors.covers ? Colors.ink : Colors.signal;
+        }
+        if root.interactive && (area.has-hover || area.pressed || root.has-focus) : Rectangle {
+            width: 12px; height: 12px; border-radius: 6px;
+            x: max(0px, min(parent.width - self.width, root.ratio * parent.width - self.width / 2));
+            background: Colors.white;
+        }
+    }
+    area := TouchArea {
+        enabled: root.interactive; mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                root.changed-value(max(0,min(1,self.mouse-x / self.width)));
+            }
+        }
+    }
+}
+
+export component PlayerStrip inherits Rectangle {
+    in property <string> track;
+    in property <string> artist;
+    in property <image> cover;
+    in property <string> format;
+    in property <bool> playing;
+    in property <bool> favorite;
+    in property <bool> shuffle;
+    in property <int> repeat-mode;
+    in property <bool> active-queue;
+    in property <string> elapsed;
+    in property <string> total;
+    in property <float> progress;
+    in property <bool> seekable;
+    in property <float> seconds;
+    in property <float> volume;
+    in property <bool> local;
+    in property <bool> has-queue;
+    callback action(string);
+    callback position(float);
+    callback loudness(float);
+    height: 94px;
+    background: Colors.surface;
+    private property <length> center-width: min(520px,root.width * 0.42);
+    private property <length> left-width: (root.width - center-width)/2;
+    Rectangle { width: parent.width; height: 1px; y: 0px; background: Colors.edge; }
+    Rectangle {
+        x: 20px; width: root.left-width - 30px; height: parent.height;
+        Cover { x: 0px; width: 58px; height: 58px; art: root.cover; accent: root.track == ""; }
+        Label { x: 72px; y: 22px; width: parent.width - 119px; height: 25px; font-size: 15px; font-weight: 650;
+            text: root.track == "" ? "Нет трека" : root.track; }
+        Caption { x: 72px; y: 48px; height: 23px; width: parent.width - 119px; font-size: 13px;
+            text: root.track == "" ? "Выберите музыку" : root.artist; }
+        Action {
+            x: parent.width - 43px; width: 43px; quiet: true; icon-size: 19px;
+            glyph: root.favorite ? @image-url("assets/liked.svg") : @image-url("assets/heart.svg");
+            ink: root.favorite ? Colors.signal : Colors.muted;
+            label: root.favorite ? "Убрать из любимых" : "Добавить в любимые";
+            accessible-checkable: true; accessible-checked: root.favorite; enabled: root.track != "";
+            clicked => {root.action("like");}
+        }
+    }
+    Rectangle {
+        width: root.center-width; height: parent.height;
+        HorizontalLayout {
+            y: 9px; height: 44px; width: parent.width;
+            spacing: 9px; alignment: center;
+            Action { width: 44px; quiet: true; selected: root.shuffle; glyph: @image-url("assets/shuffle.svg");
+                icon-size: 18px; label: "Перемешать"; accessible-checkable: true; accessible-checked: root.shuffle;
+                clicked => {root.action("shuffle");} }
+            Action { width: 44px; quiet: true; glyph: @image-url("assets/prev.svg");
+                label: "Предыдущий трек"; enabled: root.has-queue || root.track != "";
+                clicked => {root.action("prev");} }
+            Action { width: 44px; height: 44px; round: true; primary: true;
+                label: root.playing ? "Пауза" : "Слушать"; icon-size: 21px;
+                glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg");
+                clicked => {root.action("play");} }
+            Action { width: 44px; quiet: true; glyph: @image-url("assets/next.svg");
+                label: "Следующий трек"; enabled: root.has-queue || root.track != "";
+                clicked => {root.action("next");} }
+            Action { width: 44px; quiet: true; selected: root.repeat-mode != 0; glyph: @image-url("assets/repeat.svg");
+                label: root.repeat-mode == 2 ? "Повтор трека" : root.repeat-mode == 1 ? "Повтор очереди" : "Повтор выключен";
+                icon-size: 19px; clicked => {root.action("repeat");}
+                if root.repeat-mode == 2 : Label { x: 29px; y: 4px; width: 10px; height: 15px; text: "1"; color: Colors.accent; font-size: 11px; }
+            }
+        }
+        Caption { x: 0px; y: 57px; height: 24px; width: 53px; horizontal-alignment: right; font-size: 12px;
+            text: root.elapsed == "" ? "0:00" : root.elapsed; }
+        Scrubber { x: 65px; width: parent.width - 130px; y: 53px; height: 32px; label: "Перемотка";
+            value: root.progress; interactive: root.seekable; step: 5 / max(1,root.seconds);
+            changed-value(f) => {root.position(f);} }
+        Caption { x: parent.width - 53px; y: 57px; height: 24px; width: 53px; font-size: 12px;
+            text: root.total == "" ? "0:00" : root.total; }
+    }
+    Rectangle {
+        width: root.left-width; x: root.width - self.width; height: parent.height;
+        HorizontalLayout {
+            y: 25px; height: 44px; alignment: end; padding-right: 20px; spacing: 1px;
+            if root.format != "" && root.width >= 1180px : Action {
+                width: 60px; quiet: true; ink: Colors.accent; text: root.format; size: 12px;
+                clicked => {root.action("sound");}
+            }
+            if root.width > 990px: Action { width: 40px; quiet: true; glyph: @image-url("assets/lyrics.svg");
+                label: "Текст песни"; enabled: !root.local && root.track != ""; clicked => {root.action("lyrics");} }
+            Action { width: 40px; quiet: true; selected: root.active-queue; glyph: @image-url("assets/queue.svg");
+                label: "Очередь"; clicked => {root.action("queue");} }
+            Action { width: 40px; quiet: true; glyph: @image-url("assets/mini.svg");
+                label: "Мини-плеер"; clicked => {root.action("mini");} }
+            Action { width: 40px; quiet: true; label: root.volume == 0 ? "Включить звук" : "Выключить звук";
+                glyph: root.volume == 0 ? @image-url("assets/muted.svg") : @image-url("assets/volume.svg");
+                clicked => {root.action("mute");} }
+            Scrubber { width: root.width < 1020px ? 74px : 89px; label: "Громкость";
+                plain: true; value: root.volume; step: 0.05; changed-value(f) => {root.loudness(f);} }
+        }
+    }
+}
