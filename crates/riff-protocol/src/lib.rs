@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, BufRead, Read, Write};
 use url::Url;
 
-/// The engine and the optional browser companion use the same local, versioned script.
+/// The embedded view and the dedicated browser player use the same local script.
 pub fn player_script(rule: QualityRule, theme: Theme) -> String {
     let rule = serde_json::to_string(&rule).expect("serializable quality mode");
     include_str!("../../riff-player/src/player.js")
@@ -267,6 +267,7 @@ pub struct Playback {
     pub track_id: Option<u64>,
     pub profile_id: Option<u64>,
     pub signed_in: Option<bool>,
+    pub choosing: bool,
     pub ended: bool,
     pub state: Transport,
     pub title: String,
@@ -361,6 +362,10 @@ pub enum Event {
     Sound,
     Mini,
     Browser,
+    SigningIn,
+    CheckingAccount,
+    ChooseProfile,
+    BrowserFailed(BrowserFailure),
     External(String),
     Exit,
     Geometry(Geometry),
@@ -373,6 +378,16 @@ pub enum Event {
     Failed,
     Crashed,
     Hibernating,
+}
+
+/// Never put browser output, addresses or credentials in an error message.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum BrowserFailure {
+    Missing,
+    Busy,
+    SignedOut,
+    Unavailable,
+    TimedOut,
 }
 
 pub fn write_frame<W: Write, T: Serialize>(out: &mut W, value: &T) -> io::Result<()> {

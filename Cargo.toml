@@ -37,7 +37,6 @@ open.workspace = true
 riff-protocol.workspace = true
 player-memory = { path = "crates/player-memory" }
 player-releases = { path = "crates/player-releases" }
-riff-link = { path = "crates/riff-link" }
 riff-catalog = { path = "crates/riff-catalog" }
 riff-library = { path = "crates/riff-library" }
 claxon = "0.4"

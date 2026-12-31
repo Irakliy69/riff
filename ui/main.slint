@@ -43,7 +43,7 @@ export global Panel {
 
     in-out property <bool> linking;
     in-out property <bool> link-ready;
-    in-out property <string> link-path;
+    in-out property <bool> browser-saved;
     in-out property <string> link-info;
     in-out property <bool> linked;
 }
@@ -286,16 +286,15 @@ export component Preferences inherits Rectangle {
 }
 
 export component AccountSheet inherits Rectangle {
-    private property <bool> setup: Panel.linking && !Panel.link-ready;
-    private property <bool> copied: false;
-    width: 388px; height: 316px;
+    private property <bool> choose: !Panel.linking && !Panel.linked;
+    private property <bool> show-player: Panel.linking && Panel.link-ready;
+    width: 388px; height: Panel.linking ? 250px : 302px;
     background: Colors.base;
     border-radius: 16px;
     border-color: Colors.edge;
     border-width: 1px;
     drop-shadow-color: #00000028; drop-shadow-blur: 24px; drop-shadow-offset-y: 6px;
     TouchArea {}
-    path := TextInput { visible: false; read-only: true; text: Panel.link-path; accessible-role: none; }
     Image { x: 22px; y: 23px; width: 28px; height: 28px; source: @image-url("assets/brand.svg"); colorize: Colors.signal; }
     DialogAction {
         x: parent.width - 52px; y: 16px; width: 38px; height: 38px; round: true; quiet: true; icon-size: 17px;
@@ -303,42 +302,40 @@ export component AccountSheet inherits Rectangle {
     }
     Label {
         x: 60px; y: 18px; width: parent.width - 110px; height: 36px;
-        text: Panel.linked ? "Deezer подключён" : root.setup ? "Подключить Riff Link" : Panel.linking ? "Вход в браузере" : "Войти в Deezer";
+        text: Panel.linked ? "Deezer подключён" : Panel.linking ? "Вход в Deezer" : "Войти в Deezer";
         font-size: 20px; font-weight: 680; letter-spacing: -0.3px;
     }
     Caption {
         x: 24px; y: 62px; width: parent.width - 48px; height: 62px; wrap: word-wrap;
-        text: Panel.link-info != "" ? Panel.link-info : "Выберите Google на странице Deezer. Если у вас Family, выберите свой профиль в браузере.";
+        text: Panel.link-info != "" ? Panel.link-info : Panel.browser-saved ?
+            "Откройте сохранённую сессию Deezer в профиле Riff." :
+            "Войдите на сайте Deezer и выберите профиль Family, если он есть. Затем закройте окно входа.";
     }
     DialogAction {
-        x: 24px; y: 136px; width: parent.width - 48px; height: 42px;
-        text: Panel.linked ? "К музыке" : root.setup ? "Показать папку Riff Link" :
-            Panel.linking ? "Показать вкладку Deezer" : "Через Google в браузере";
+        x: 24px; y: 134px; width: parent.width - 48px; height: 42px;
+        text: root.choose ? (Panel.browser-saved ? "Продолжить в Deezer" : "Через Google в браузере") :
+            root.show-player ? "Открыть Deezer" : "К музыке";
         primary: true; thick: true; enabled: !Panel.loading; size: 14px;
-        glyph: Panel.linked ? @image-url("assets/play.svg") : root.setup ? @image-url("assets/folder.svg") : @image-url("assets/external.svg");
-        clicked => {Panel.action(Panel.linked ? "close" : root.setup ? "link-folder" : "browser");}
+        glyph: root.choose || root.show-player ? @image-url("assets/external.svg") : @image-url("assets/play.svg");
+        clicked => {Panel.action(root.choose || root.show-player ? "browser" : "close");}
     }
     DialogAction {
-        x: 24px; y: 187px; width: parent.width - 48px; height: 42px; size: 14px;
-        text: root.setup ? (root.copied ? "Путь скопирован" : "Скопировать путь к папке") :
-            Panel.linked ? "Показать вкладку Deezer" : Panel.linking ? "Проверить вход" :
-            Panel.loading ? "Открываем Deezer…" : Panel.returning ? "Открыть сессию Deezer" : "Почта и пароль Deezer";
-        glyph: root.setup ? @image-url("assets/copy.svg") : Panel.linked ? @image-url("assets/external.svg") :
-            Panel.linking ? @image-url("assets/reload.svg") : @image-url("assets/mail.svg");
-        enabled: !Panel.loading;
-        clicked => {
-            if root.setup { path.select-all(); path.copy(); root.copied = true; }
-            else {Panel.action(Panel.linked ? "browser" : Panel.linking ? "check-login" : "login");}
-        }
+        x: 24px; y: 184px; width: parent.width - 48px; height: 42px; size: 14px;
+        text: Panel.linked ? "Открыть Deezer" : Panel.linking ? "Отменить вход" :
+            Panel.loading ? "Открываем Deezer…" : Panel.returning ? "Открыть встроенный плеер" : "Почта и пароль Deezer";
+        glyph: Panel.linked ? @image-url("assets/external.svg") :
+            Panel.linking ? @image-url("assets/close.svg") : @image-url("assets/mail.svg");
+        enabled: !Panel.loading; quiet: Panel.linking;
+        clicked => { Panel.action(Panel.linked ? "browser" : Panel.linking ? "unlink" : "login"); }
     }
-    if Panel.linking || Panel.linked : DialogAction {
-        x: 24px; y: 246px; width: parent.width - 48px; height: 40px; quiet: true; ink: Colors.muted;
-        text: Panel.linked ? "Отключить Riff Link" : "Отменить вход"; glyph: @image-url("assets/logout.svg"); size: 13px;
+    if Panel.linked : DialogAction {
+        x: 24px; y: 240px; width: parent.width - 48px; height: 40px; quiet: true; ink: Colors.muted;
+        text: "Отключить плеер"; glyph: @image-url("assets/logout.svg"); size: 13px;
         clicked => {Panel.action("unlink");}
     }
-    if !Panel.linking && !Panel.linked : Caption {
-        x: 24px; y: 238px; width: parent.width - 48px; height: 64px; font-size: 12px; wrap: word-wrap;
-        text: "В Chrome или Edge понадобится расширение Riff Link. Для музыки оставьте вкладку Deezer открытой.";
+    if root.choose : Caption {
+        x: 24px; y: 234px; width: parent.width - 48px; height: 51px; font-size: 12px; wrap: word-wrap;
+        text: "Для Google откроется отдельный профиль Chrome, Edge или Chromium. Расширения не нужны.";
     }
 }
 

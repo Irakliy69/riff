@@ -6,7 +6,7 @@ import unittest
 
 from scripts import package, release
 
-METADATA = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md", "browser/manifest.json")
+METADATA = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md")
 
 
 class Publishing(unittest.TestCase):
@@ -16,20 +16,25 @@ class Publishing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             real = {name: (package.ROOT / name).read_bytes() for name in METADATA}
-            (root / "browser").mkdir()
             for name, data in real.items():
                 (root / name).write_bytes(data)
             with self.assertRaises(ValueError):
                 release.prepare(root, before, ["Проверка"])
             with self.assertRaises(ValueError):
                 release.prepare(root, new, [])
-            # A mismatched extension version stops the release before anything is written.
-            extension = root / "browser/manifest.json"
-            linked = json.loads(real["browser/manifest.json"])
-            extension.write_text(json.dumps(linked | {"version": "0.0.0"}), "utf-8")
-            with self.assertRaises(ValueError):
-                release.prepare(root, new, ["Проверка"])
-            extension.write_bytes(real["browser/manifest.json"])
+            # A mismatched Cargo.lock program version stops the release before anything is written.
+            lock = root / "Cargo.lock"
+            for program in ("riff", "riff-player", "riff-protocol"):
+                old = f'[[package]]\nname = "{program}"\nversion = "{before}"'.encode("utf-8")
+                broken = real["Cargo.lock"].replace(old, old.replace(before.encode("utf-8"), b"0.0.0"), 1)
+                self.assertNotEqual(broken, real["Cargo.lock"], program)
+                lock.write_bytes(broken)
+                with self.assertRaises(ValueError):
+                    release.prepare(root, new, ["Проверка"])
+                for name, data in real.items():
+                    expected = broken if name == "Cargo.lock" else data
+                    self.assertEqual((root / name).read_bytes(), expected, name)
+            lock.write_bytes(real["Cargo.lock"])
             for name, data in real.items():
                 self.assertEqual((root / name).read_bytes(), data, name)
 
@@ -38,12 +43,14 @@ class Publishing(unittest.TestCase):
             self.assertEqual(toml["workspace"]["package"]["version"], new)
             old_lock = tomllib.loads((package.ROOT / "Cargo.lock").read_text("utf-8"))
             new_lock = tomllib.loads((root / "Cargo.lock").read_text("utf-8"))
+            seen = set()
             for a, b in zip(old_lock["package"], new_lock["package"], strict=True):
                 if a["name"] in ("riff", "riff-player", "riff-protocol"):
                     self.assertEqual(a | {"version": new}, b)
+                    seen.add(a["name"])
                 else:
                     self.assertEqual(a, b)
-            self.assertEqual(json.loads(extension.read_text("utf-8")), linked | {"version": new})
+            self.assertEqual(seen, {"riff", "riff-player", "riff-protocol"})
             notes = release.notes((root / "CHANGELOG.md").read_text("utf-8"), new)
             self.assertEqual(notes, "- Новый звук\n- Новый вид")
             for name, data in real.items():

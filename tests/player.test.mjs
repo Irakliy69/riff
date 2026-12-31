@@ -109,6 +109,17 @@ test("HTML audio is usable without Media Session, playback wins over a stale pau
   assert.equal(run("snapshot").volume,60);
 });
 
+test("a deferred background load is not playback until the first audio frame arrives", () => {
+  const {audio,run,session}=page();
+  session.playbackState="playing";
+  const node={currentSrc:"https://cdn.dzcdn.net/sample.flac",currentTime:0,paused:false,ended:false};
+  audio.push(node);
+  for (const ready of [0,1,2,4]) {
+    node.readyState=ready;
+    assert.equal(run("snapshot").state,ready<2?"unknown":"playing");
+  }
+});
+
 test("strict mode refuses MP3 and unverified sources and accepts current FLAC only", () => {
   const { audio, run } = page();
   const element = {readyState:4, ended:false, pause() { this.paused = true; }};

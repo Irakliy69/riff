@@ -107,7 +107,7 @@
     const chooser = find('[data-testid="profile-selector"],.modal-profiles,[data-testid="choose-profile"]');
     if (visible(chooser)) {
       family = null;
-      return { signed_in: null, profile_id: null };
+      return { signed_in: null, profile_id: null, choosing:true };
     }
     const login = find('a[href*="account.deezer.com/"][href*="/login"],[data-testid="login-button"]');
     if (visible(login) || visible(find('a[href$="/login"],a[href$="/login/"],a[href*="/login?"],[data-testid="signup-button"]'))) {
@@ -352,7 +352,9 @@
   }
 
   function transport(audio) {
-    if (audio && !audio.paused && !audio.ended) return "playing";
+    // play() can clear paused before the first frame arrives. Chromium can
+    // leave a background element in that state indefinitely without sound.
+    if (audio && !audio.paused && !audio.ended) return audio.readyState < 2 ? "unknown" : "playing";
     const playing = safe(() => window.dzPlayer?.isPlaying?.());
     if (playing === true) return "playing";
     if (audio?.ended) return "paused"; // The controls below may be stale here.

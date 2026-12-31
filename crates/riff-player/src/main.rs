@@ -18,14 +18,26 @@ mod linux;
 use riff_protocol::player_script as bridge;
 
 fn main() -> Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--probe-flac")) {
-        return audio_test::run();
-    }
-    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--child")) {
-        anyhow::bail!("Start Riff using the main riff executable.");
-    }
+    let browser = match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+    {
+        Some("--probe-flac") => return audio_test::run(),
+        Some("--child") => false,
+        Some("--browser") => true,
+        _ => anyhow::bail!("Start Riff using the main riff executable."),
+    };
     let launch = read_frame::<_, Launch>(&mut io::stdin().lock())?
         .context("missing player configuration")?;
+    if browser {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(24);
+        listen(move |command| sender.send(command).is_ok())?;
+        if let Err(failure) = riff_browser::run(launch, receiver, emit) {
+            emit(Event::BrowserFailed(failure));
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     return linux::run(launch);
     #[cfg(any(target_os = "windows", target_os = "macos"))]

@@ -1,0 +1,25 @@
+[package]
+name = "riff-browser"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+ui-test = []
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+riff-protocol.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3"

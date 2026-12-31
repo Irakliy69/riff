@@ -207,6 +207,7 @@ impl Views {
         self.panel().set_economy(s.economy);
         self.panel().set_hotkeys(s.shortcuts);
         self.panel().set_returning(s.returning);
+        self.panel().set_browser_saved(s.browser_session);
         self.panel().set_check_updates(s.check_updates);
         let source = updates::repository(s);
         let name = source.unwrap_or_default();
@@ -442,7 +443,7 @@ impl Views {
             }
             Prompt::Browser => (
                 "Вход в обычном браузере".to_string(),
-                "Продолжите вход на сайте Deezer в Chrome или Edge с Riff Link. После входа оставьте вкладку открытой для музыки.".to_string(),
+                "Войдите в Deezer через Google в отдельном окне браузера. Выберите профиль и закройте окно, чтобы вернуться в Riff.".to_string(),
                 "Открыть браузер",
                 "Отмена",
             ),

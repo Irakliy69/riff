@@ -2,7 +2,6 @@
 """Exercise Riff packages in a temporary directory on their native OS."""
 import argparse
 import filecmp
-import json
 import os
 from pathlib import Path
 import platform
@@ -47,22 +46,21 @@ def check_programs(folder, version, repo, env):
         require(re.fullmatch(rf"Riff {re.escape(version)} \({source}\)", actual),
                 f"{main}: unexpected version or repository {actual!r}")
     # EOF on the helper's real control channel exercises the dynamic loader
-    # without starting WebKit, WebView2 or a user's own Riff profile.
-    result = subprocess.run([helper, "--child"], input="", capture_output=True,
-                            env=env, timeout=20, text=True)
-    require(result.returncode == 1 and "missing player configuration" in result.stderr,
-            f"{helper}: unexpected response {result.returncode} {result.stderr!r}")
+    # without starting WebKit, WebView2, a browser or a user's own Riff profile.
+    modes = ("--child", "--browser") if version == package.RELEASE else ("--child",)
+    for mode in modes:
+        result = subprocess.run([helper, mode], input="", capture_output=True,
+                                env=env, timeout=20, text=True)
+        require(result.returncode == 1 and "missing player configuration" in result.stderr,
+                f"{helper} {mode}: unexpected response {result.returncode} {result.stderr!r}")
     if sys.platform == "linux":
-        # Published 0.1.x packages without Riff Link open the GUI on an
-        # unknown command. The new package must always export the extension.
-        if version != package.RELEASE and "--export-link" not in output(main, "--help", env=env):
-            return
-        exported = Path(output(main, "--export-link", env=env))
-        require(exported == Path(env["XDG_DATA_HOME"]) / "riff/Riff Link", "Unexpected export path")
-        for name in ("service.js", "ready.js", "player.js", "pair.js", "pair.html"):
-            require((exported / name).is_file(), f"Missing Riff Link file {name}")
-        manifest = json.loads((exported / "manifest.json").read_text("utf-8"))
-        require(manifest["version"] == version, "Riff Link and Riff versions differ")
+        # Older packages exposed different CLI options (0.2.0 had --export-link; 0.1.x did not).
+        usage = output(main, "--help", env=env)
+        require(usage, f"{main}: empty --help output")
+        if version == package.RELEASE:
+            require("--export-link" not in usage, f"{main}: unexpected --export-link in {usage!r}")
+            for option in ("--version", "--settings", "--probe-flac"):
+                require(option in usage, f"{main}: missing {option} in {usage!r}")
 
 
 def legacy_dpkg(work, root, previous):

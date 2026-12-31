@@ -38,23 +38,12 @@ fn helper() -> Result<Process> {
     Ok(process)
 }
 
-pub trait PlayerEngine {
-    fn send(&self, command: Command) -> bool;
-    fn generation(&self) -> u64;
-    fn browser(&self) -> bool {
-        false
-    }
-    /// Ask the approved browser tab to pick up a login completed elsewhere.
-    fn check_login(&self) -> bool {
-        false
-    }
-}
-
 pub struct Session {
     child: Child,
     wake: Option<SyncSender<()>>,
     commands: Arc<Mutex<Outbox>>,
     id: u64,
+    browser: bool,
 }
 
 /// Keep the latest value of each slider and setting. Consecutive clicks on
@@ -107,13 +96,16 @@ impl Outbox {
 }
 
 impl Session {
-    pub fn spawn(launch: &Launch, id: u64, tx: Sender) -> Result<Self> {
-        let child = helper()?.arg("--child").spawn()?;
+    pub fn spawn(launch: &Launch, id: u64, tx: Sender, browser: bool) -> Result<Self> {
+        let child = helper()?
+            .arg(if browser { "--browser" } else { "--child" })
+            .spawn()?;
         let mut session = Self {
             child,
             wake: None,
             commands: Arc::default(),
             id,
+            browser,
         };
         let mut input = session.child.stdin.take().context("missing stdin")?;
         write_frame(&mut input, launch)?;
@@ -148,16 +140,19 @@ impl Session {
     }
 }
 
-impl PlayerEngine for Session {
-    fn send(&self, command: Command) -> bool {
+impl Session {
+    pub fn send(&self, command: Command) -> bool {
         let Some(wake) = &self.wake else { return false };
         if !self.commands.lock().unwrap().push(command) {
             return false;
         }
         matches!(wake.try_send(()), Ok(()) | Err(TrySendError::Full(_)))
     }
-    fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.id
+    }
+    pub fn browser(&self) -> bool {
+        self.browser
     }
 }
 

@@ -14,6 +14,8 @@ pub struct Settings {
     #[serde(alias = "start_player")]
     pub start_queue: bool,
     pub returning: bool,
+    // The browser keeps its own session. Remember only which player to open.
+    pub browser_session: bool,
     pub economy: bool,
     pub shortcuts: bool,
     pub notifications: bool,
@@ -39,6 +41,7 @@ impl Default for Settings {
             start_hidden: false,
             start_queue: false,
             returning: false,
+            browser_session: false,
             economy: true,
             shortcuts: false,
             notifications: false,

@@ -48,7 +48,7 @@ LangString NeedRuntime ${LANG_RUSSIAN} "Плееру требуется Microsof
   ${EndIf}
 !macroend
 
-; Versions 0.1.x registered deezer:// directly. Riff Link no longer uses
+; Versions 0.1.x registered deezer:// directly. Riff no longer uses
 ; that handler. Only retire values owned by this exact installation.
 !macro RetireLegacyHandler
   ReadRegStr $3 HKCU "${LEGACY_URL}\shell\open\command" ""

@@ -1,7 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod artwork;
-mod browser;
 mod catalog;
 mod controller;
 mod desktop;
@@ -46,8 +45,6 @@ enum Message {
     Music(music::Input),
     Volume(f32),
     PickerClosed,
-    LinkReady(u64),
-    LinkFocus(u64),
 }
 
 fn main() -> Result<()> {
@@ -70,13 +67,9 @@ fn main() -> Result<()> {
             );
             return Ok(());
         }
-        Some("--export-link") => {
-            println!("{}", browser::export()?.display());
-            return Ok(());
-        }
         Some("--help" | "-h") => {
             println!(
-                "Riff {}   --tray | --player | --settings | --check-updates | --probe-flac | --export-link | --version",
+                "Riff {}   --tray | --player | --settings | --check-updates | --probe-flac | --version",
                 updates::VERSION
             );
             return Ok(());

@@ -1,10 +1,13 @@
 // Linux integration test. Isolate X11, D-Bus, the app profile and the browser.
-// Real Riff and Riff Link, synthetic account/profile pages and digital silence.
+// Real Riff + installed Chrome, synthetic pages and digital silence. Build
+// the workspace with --features ui-test. Production builds ignore the fixture.
 // No login data, audio service or private browser session is needed.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,9 +16,17 @@ import { fileURLToPath } from "node:url";
 const script = fileURLToPath(import.meta.url);
 if (process.argv[2] !== "--inside-xvfb") {
   const binary = resolve(process.argv[2] || "target/debug/riff");
+  // Give this disposable desktop its own session bus without activation
+  // of a host keyring service or portal outside the temporary home.
+  const dir = await mkdtemp(join(tmpdir(),"riff-test-desktop-"));
+  const bus = join(dir,"session.conf");
+  await writeFile(bus, '<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>' +
+    '<policy context="default"><allow send_destination="*"/><allow receive_sender="*"/>' +
+    '<allow own="*"/></policy></busconfig>');
   const run = spawnSync("xvfb-run", ["-a", "-s", "-screen 0 1440x900x24 -nolisten tcp",
-    "dbus-run-session", "--", process.execPath, script, "--inside-xvfb", binary],
-    { stdio: "inherit", timeout: 90000 });
+    "dbus-run-session", "--config-file="+bus, "--", process.execPath, script, "--inside-xvfb", binary],
+    { stdio: "inherit", timeout: 135000 });
+  await rm(dir,{recursive:true,force:true});
   process.exit(run.status ?? 1);
 }
 
@@ -28,12 +39,12 @@ const env = { ...process.env, HOME: workspace, PATH: workspace + ":" + process.e
 delete env.WAYLAND_DISPLAY;
 const config = join(env.XDG_CONFIG_HOME, "riff");
 const data = join(env.XDG_DATA_HOME, "riff");
-const ext = join(data, "Riff Link");
+env.RIFF_TEST_BROWSER = process.env.CHROMIUM || chromium.executablePath();
 const xdo = (...args) => execFileSync("xdotool", args, { env, encoding: "utf8", stdio: ["ignore","pipe","ignore"] }).trim();
 const active = () => xdo("getactivewindow", "getwindowname");
 
 async function until(description, check) {
-  const deadline = Date.now() + 12000;
+  const deadline = Date.now() + 16000;
   while (Date.now() < deadline) {
     try { if (await check()) return; } catch { /* Window or file not ready. */ }
     await delay(80);
@@ -47,7 +58,7 @@ function track(id) {
 }
 
 const song = (id, flac) => `<!doctype html><title>Test player</title>
-  ${Number(id) === 12 ? [10,12,14].map(n=>'<meta property="music:song" content="https://www.deezer.com/en/track/'+n+'">').join("") : ""}
+  ${Number(id) === 12 ? [10,12,14].map(n=>'<meta property="music:song" content="http://127.0.0.1:'+env.RIFF_TEST_PORT+'/en/track/'+n+'">').join("") : ""}
   <script>
     window.dataLayer = [{ deezer_user_id: 42 }];
     window.dzPlayer = { getCurrentSong: () => ({ SNG_ID: ${id}, SNG_TITLE: "Test ${id}", ART_NAME:"Riff", DURATION:12 }) };
@@ -71,126 +82,7 @@ const song = (id, flac) => `<!doctype html><title>Test player</title>
     <button data-testid="player-favorite" aria-pressed="false" onclick="this.setAttribute('aria-pressed','true')">Like</button>
   </main>`;
 
-let app, wm, browser;
-try {
-  for (const dir of [config, data, env.XDG_RUNTIME_DIR]) await mkdir(dir, { mode: 0o700, recursive: true });
-  await writeFile(join(config, "settings.json"), JSON.stringify({
-    theme: "spotify", check_updates: false, start_queue: true, preferred: "flac", minimize_on_close: false,
-    quality: "strict", crossfade:4,
-  }));
-  const library = join(data, "music.json");
-  const history = async () => JSON.parse(await readFile(library, "utf8")).library.history;
-  await writeFile(library, JSON.stringify({library:{history:[],queue:{tracks:[track(11),track(12),track(14)],cursor:0}}}));
-  // Capture the one-time address without putting it into command logs.
-  await writeFile(join(workspace,"xdg-open"), '#!/bin/sh\numask 077\nprintf "%s" "$1" > "$HOME/address"\n', {mode:0o700});
-  wm = spawn("openbox", ["--sm-disable"], { env, stdio: "ignore" });
-  await until("window manager", () => xdo("get_desktop") === "0");
-  app = spawn(process.argv[3], [], { env, stdio: ["ignore", "ignore", "inherit"] });
-  await until("Riff", () => active() === "Riff");
-  xdo("key", "ctrl+shift+m", "space"); // Mute before sign-in, even on a new document.
-  await delay(350);
-  // Tab must stay within the login sheet. Its first two controls are Close
-  // and Continue in the browser, even when the sidebar was visible before.
-  xdo("key", "Tab", "Tab", "Return");
-  const address = () => readFile(join(workspace,"address"),"utf8");
-  await until("Riff Link", async () => /^http:\/\/127\.0\.0\.1:\d+\/riff\/connect#[0-9a-f]{64}$/.test(await address()));
-  const sample = join(workspace, "silence.flac");
-  execFileSync("flac", ["--silent","--force-raw-format","--endian=little","--channels=2",
-    "--bps=16","--sample-rate=44100","--sign=signed","-o",sample,"-"], { input: Buffer.alloc(44100 * 4 * 12) });
-  const silence = (await readFile(sample)).toString("base64");
-  browser = await chromium.launchPersistentContext(join(workspace,"chrome"), {
-    env, headless: false, executablePath: process.env.CHROMIUM, chromiumSandbox: true,
-    args: ["--disable-extensions-except=" + ext, "--load-extension=" + ext, "--no-default-browser-check",
-      "--mute-audio", "--disable-background-networking", "--autoplay-policy=no-user-gesture-required"],
-  });
-  const page = browser.pages()[0];
-  page.setDefaultTimeout(11000);
-  await browser.route("**/*", route => {
-    const url = new URL(route.request().url());
-    const html = body => route.fulfill({ contentType:"text/html", body });
-    if (url.hostname === "127.0.0.1" || url.protocol === "chrome-extension:") return route.continue();
-    if (url.origin === "https://account.deezer.com") {
-      return html('<title>Test login</title><a href="https://www.deezer.com/en/">Continue</a>');
-    }
-    if (url.origin === "https://www.deezer.com") {
-      if (url.pathname === "/en/album/50") return html(song(12,silence));
-      const match = url.pathname.match(/^\/en\/track\/(11|12)$/);
-      if (match) return html(song(match[1], silence));
-      return html(`<title>Test Family</title><script>window.dataLayer=[{deezer_user_id:21}]</script>
-        <button data-testid="profile-selector" onclick="window.dataLayer.push({deezer_user_id:42});this.remove()">Choose</button>`);
-    }
-    return route.abort();
-  });
-  await page.goto(await address(), { waitUntil:"commit" }).catch(()=>{});
-  await page.waitForURL(/chrome-extension:.*\/pair\.html/);
-  await page.click("#confirm");
-  await page.waitForURL("https://account.deezer.com/**");
-  assert.equal(await page.evaluate(() => typeof window.__riff), "undefined");
-  await page.click("a");
-  console.log("Connected. Waiting for the player script.");
-  await page.waitForFunction(() => typeof window.__riff === "function");
-  await delay(3200); // Longer than the stable-account interval.
-  assert.equal(page.url(), "https://www.deezer.com/en/");
-  assert.notEqual(active(), "Riff");
-  assert.deepEqual(await history(), []);
-  console.log("Choosing the test profile.");
-  await page.click("button");
-  await page.waitForURL("**/track/11");
-  await until("automatic focus return", () => active() === "Riff");
-  await until("first track acknowledged", async () => (await history())[0]?.id === 11);
-  await page.waitForFunction(() => document.querySelector("audio").volume === 0);
-  const state = await page.evaluate(() => window.__riff("snapshot"));
-  assert.equal(state.profile_id, 42);
-  assert.equal(state.preferred, "flac");
-  assert.equal(state.quality_status, "matched");
-  assert.equal(await page.evaluate(() => window.qualityAtPlay), "lossless");
-  assert.equal(await page.locator('[data-testid="audio_settings_button"]').getAttribute("aria-expanded"), "false");
-  assert.equal(state.format, "flac");
-  assert.equal(state.state, "playing");
-  assert.equal(state.blocked, false);
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.riff), "spotify");
-  console.log("Testing pause.");
-  xdo("key", "space");
-  await page.waitForFunction(() => document.querySelector("audio").paused);
-  console.log("Changing quality in Riff without resuming or relabeling the active source.");
-  const win = xdo("getactivewindow");
-  const width = Number(xdo("getwindowgeometry","--shell",win).match(/WIDTH=(\d+)/)[1]);
-  const click = (x,y) => xdo("mousemove","--window",win,String(x),String(y),"click","1");
-  click(width - Math.round(Math.min(32, width * .025)) - 145,36);
-  await delay(350);
-  for (const [x,expected,kind] of [[607,"standard","standard"],[796,"high","high"],[987,"flac","lossless"]]) {
-    click(x,248);
-    await until("save "+expected, async () => JSON.parse(await readFile(join(config,"settings.json"),"utf8")).preferred === expected);
-    await page.waitForFunction(({expected,kind}) => {
-      const state = window.__riff("snapshot");
-      return state.preferred === expected && state.quality_status === "matched" &&
-        state.format === "flac" && document.querySelector("audio").paused &&
-        document.querySelector("input:checked").value === kind;
-    }, {expected,kind});
-  }
-  // The service can change the setting outside Riff. A fresh click on
-  // the active segment should retry it without touching the transport.
-  await page.evaluate(() => { document.querySelector('input[value="standard"]').checked = true; });
-  click(987,248);
-  await page.waitForFunction(() => document.querySelector("input:checked").value === "lossless" &&
-    document.querySelector("audio").paused);
-  xdo("key", "Escape");
-  await delay(300);
-  console.log("Testing resume.");
-  xdo("key", "space");
-  await page.waitForFunction(() => !document.querySelector("audio").paused);
-  console.log("Testing automatic queue advancement.");
-  await page.evaluate(() => { document.querySelector("audio").currentTime = 11.6; });
-  await page.waitForURL("**/album/50");
-  await until("queue advanced once", async () => (await history())[0]?.id === 12);
-  assert.equal(await page.evaluate(() => window.qualityAtPlay), "lossless");
-  assert.equal(await page.evaluate(() => !!window.wrongSelection),false);
-  assert.deepEqual((await history()).map(t=>t.id), [12, 11]);
-  await page.waitForFunction(() => document.querySelector("audio").volume === 0);
-  console.log("Testing a prepared same-document transition, volume envelope and no second play.");
-  xdo("key", "ctrl+shift+m");
-  await page.waitForFunction(() => document.querySelector("audio").volume > 0.97);
-  const levels = await page.evaluate(async () => {
+async function transition() {
     const audio = document.querySelector("audio");
     audio.muted = false;
     window.dzPlayer.getNextSong = () => ({ SNG_ID:14 });
@@ -212,28 +104,8 @@ try {
       await new Promise(resolve => setTimeout(resolve,80));
     }
     return { before:initial.volume, after:window.__riff("snapshot").volume, samples };
-  });
-  assert.equal(levels.before,100);
-  assert.equal(levels.after,100);
-  for (const part of [false,true]) assert.ok(levels.samples.some(([second,,v])=>second===part && v>0.1 && v<0.92),JSON.stringify(levels));
-  await until("prepared track acknowledged",async () => (await history())[0]?.id === 14);
-  assert.equal(page.url(), "https://www.deezer.com/en/album/50");
-  assert.equal(await page.evaluate(() => document.querySelector("audio").paused),false);
-  console.log("Testing a track selected outside Riff.");
-  await page.evaluate(() => {
-    window.samples = 0;
-    window.dzPlayer.getCurrentSong = () => {
-      window.samples++;
-      return { SNG_ID: 13, SNG_TITLE: "Test 13", ART_NAME: "Riff", DURATION: 12 };
-    };
-  });
-  await page.waitForFunction(() => window.samples >= 2);
-  xdo("key", "ctrl+l");
-  await page.waitForSelector('[data-testid="player-favorite"][aria-pressed="true"]');
-  assert.deepEqual((await history()).map(t=>t.id), [14, 12, 11]);
-  console.log("Testing FLAC in fragmented MP4 and strict handling of an untyped source.");
-  const mp4 = await readFile(new URL("../crates/riff-player/assets/probe.mp4", import.meta.url));
-  const reports = await page.evaluate(async ({ fragment, silence }) => {
+}
+async function codecProbe(fragment, silence) {
     const bytes = text => Uint8Array.from(atob(text), ch => ch.charCodeAt(0));
     const audio = document.querySelector("audio");
     audio.muted = true;
@@ -266,47 +138,280 @@ try {
     // stop this new source and never reuse the previous source's format.
     const untyped = await play(new Blob([bytes(silence)]));
     return { flac, untyped };
-  }, { fragment: mp4.toString("base64"), silence });
-  assert.deepEqual(reports.flac, { format:"flac", blocked:false, state:"playing", paused:false });
-  assert.deepEqual(reports.untyped, { format:"unknown", blocked:true, state:"paused", paused:true });
-  console.log("Checking the saved preference on a different Family profile.");
-  await page.evaluate(() => {
-    window.dataLayer.push({ deezer_user_id: 57 });
-    document.querySelector('input[value="standard"]').checked = true;
+}
+
+// The fixture server coordinates only the local test pages. The ordinary
+// sign-in browser has no debugger or extension. It writes one synthetic
+// profile choice through normal web storage, just as a site would.
+function fixture(name, fragment, silence) {
+  const post = (kind,data) => fetch("/report", {
+    method:"POST",body:JSON.stringify({kind,data}),keepalive:true,
   });
-  await page.waitForFunction(() => document.querySelector("input:checked").value === "lossless");
-  assert.equal(await page.evaluate(() => window.__riff("snapshot").profile_id),57);
-  console.log("Recovering a separate-window login from the native account sheet.");
-  await page.goto("https://account.deezer.com/en/login/");
-  await delay(800);
-  const other = await browser.newPage();
-  await other.goto("https://www.deezer.com/en/");
-  await other.click("button");
-  assert.equal(await other.evaluate(() => typeof window.__riff), "undefined");
-  assert.equal(page.url(), "https://account.deezer.com/en/login/");
-  const height = Number(xdo("getwindowgeometry","--shell",win).match(/HEIGHT=(\d+)/)[1]);
-  xdo("windowactivate","--sync",win);
-  click(width-85,36);
+  const selected = () => document.querySelector("input:checked")?.value;
+  const audio = document.querySelector("audio");
+  const sound = () => document.querySelector('[data-testid="audio_settings_button"]');
+  const stream = new EventSource("/commands");
+  stream.onopen = () => post("ready",{name, bridge:typeof window.__riff, automated:navigator.webdriver});
+  stream.onmessage = async event => {
+    try {
+      const action = JSON.parse(event.data);
+      switch (action) {
+        case "choose": document.querySelector("button").click(); break;
+        case "reset": document.querySelector('input[value="standard"]').checked = true; break;
+        case "end": audio.currentTime=11.6; post("seeked",audio.currentTime); break;
+        case "transition": await post("levels",await transition()); break;
+        case "external":
+          window.samples=0;
+          window.dzPlayer.getCurrentSong = () => {
+            window.samples++;
+            return { SNG_ID:13, SNG_TITLE:"Test 13", ART_NAME:"Riff", DURATION:12 };
+          };
+          break;
+        case "codec": await post("reports",await codecProbe(fragment,silence)); break;
+        case "switch":
+          window.dataLayer.push({deezer_user_id:57});
+          document.querySelector('input[value="standard"]').checked=true;
+          break;
+        case "state": await post("snapshot",window.__riff("snapshot")); break;
+        case "expire":
+          localStorage.removeItem("fixture");
+          await post("expired",true);
+          break;
+      }
+    } catch (error) { await post("error",String(error)); }
+  };
+  if (name === "sign-in") {
+    document.querySelector("button").onclick = () => {
+      localStorage.setItem("fixture","pending");
+      post("approved",true);
+    };
+  } else if (name === "home") {
+    const member = localStorage.getItem("fixture");
+    window.dataLayer = [{deezer_user_id:member === "42" ? 42 : 21}];
+    const button=document.querySelector("button");
+    if (member === "42") button.remove();
+    else if (member === "pending") button.onclick=()=>{
+      window.dataLayer.push({deezer_user_id:42});
+      localStorage.setItem("fixture","42");
+      button.remove();
+    };
+    else button.dataset.testid="login-button";
+  } else {
+    let last = "";
+    setInterval(() => {
+      const data = {name, paused:audio.paused, volume:audio.volume, current:selected(),
+        second:Math.floor(audio.currentTime), duration:audio.duration, ready:audio.readyState, hidden:document.hidden,
+        mediaError:audio.error?.code, ended:audio.ended,
+        open:sound().getAttribute("aria-expanded")==="true", initial:window.qualityAtPlay,
+        wrong:!!window.wrongSelection, theme:document.documentElement.dataset.riff,
+        favorite:document.querySelector('[data-testid="player-favorite"]').getAttribute("aria-pressed"),
+        external:window.samples>=2};
+      const next = JSON.stringify(data);
+      if (next !== last) { last=next; post("status",data); }
+    },100);
+  }
+}
+
+let app, wm, server, endpoint;
+const result = {};
+const visits = [];
+function send(action) {
+  assert.ok(endpoint && !endpoint.destroyed);
+  endpoint.write("data: "+JSON.stringify(action)+"\n\n");
+}
+
+async function stop() {
+  if (!app || app.exitCode !== null) return;
+  const exit = once(app, "exit");
+  xdo("windowactivate","--sync",xdo("search","--onlyvisible","--pid",String(app.pid)).split("\n")[0]);
+  xdo("key","Escape","Escape","alt+F4");
+  const timer = setTimeout(()=>app.kill(),7000);
+  const [code] = await exit;
+  clearTimeout(timer);
+  assert.equal(code,0);
+}
+
+try {
+  for (const dir of [config, data, env.XDG_RUNTIME_DIR]) await mkdir(dir, { mode: 0o700, recursive: true });
+  await writeFile(join(config, "settings.json"), JSON.stringify({
+    theme: "spotify", check_updates: false, start_queue: true, preferred: "flac", minimize_on_close: false,
+    quality: "strict", crossfade:4,
+  }));
+  const library = join(data, "music.json");
+  const history = async () => JSON.parse(await readFile(library, "utf8")).library.history;
+  await writeFile(library, JSON.stringify({library:{history:[],queue:{tracks:[track(11),track(12),track(14)],cursor:0}}}));
+
+  const sample = join(workspace, "silence.flac");
+  execFileSync("flac", ["--silent","--force-raw-format","--endian=little","--channels=2",
+    "--bps=16","--sample-rate=44100","--sign=signed","-o",sample,"-"], { input: Buffer.alloc(44100 * 4 * 12) });
+  const silence = (await readFile(sample)).toString("base64");
+
+  const fragment = (await readFile(new URL("../crates/riff-player/assets/probe.mp4", import.meta.url))).toString("base64");
+  server = createServer((req,res)=>{
+    const {pathname} = new URL(req.url,"http://127.0.0.1");
+    res.setHeader("Cache-Control","no-store");
+    if (pathname === "/commands") {
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      res.write(": connected\n\n");
+      endpoint=res;
+      return;
+    }
+    if (pathname === "/report" && req.method==="POST") {
+      let body="";
+      req.setEncoding("utf8");
+      req.on("data",part=>{body+=part; if(body.length>65536)req.destroy();});
+      req.on("end",()=>{
+        const {kind,data}=JSON.parse(body);
+        if (kind==="ready") visits.push(data.name);
+        result[kind]=data;
+        res.end("OK");
+      });
+      return;
+    }
+    const page=(name,body)=>{
+      res.writeHead(200,{"Content-Type":"text/html; charset=utf-8"});
+      res.end(body+"<script>"+transition+"\n"+codecProbe+"\n("+fixture+")("+
+        [name,fragment,silence].map(s=>JSON.stringify(s)).join(",")+");</script>");
+    };
+    if(pathname==="/sign-in")return page("sign-in",'<title>Riff Test Sign In</title><button>Continue</button>');
+    if(pathname==="/en/")return page("home",'<title>Riff Test Family</title><button data-testid="profile-selector">Choose</button>');
+    if(pathname==="/en/track/11")return page("first",song(11,silence));
+    if(pathname==="/en/track/14")return page("last",song(14,silence));
+    if(pathname==="/en/album/50")return page("album",song(12,silence));
+    res.writeHead(404);res.end();
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  env.RIFF_TEST_PORT=String(server.address().port);
+  env.SLINT_SCALE_FACTOR="1";
+  wm = spawn("openbox",["--sm-disable"],{env,stdio:"ignore"});
+  await until("window manager",()=>xdo("get_desktop")==="0");
+  const launch = async () => {
+    app = spawn(process.argv[3],[],{env,stdio:["ignore","ignore","inherit"]});
+    await until("Riff",()=>active()==="Riff");
+    await delay(450);
+    return xdo("getactivewindow");
+  };
+  const saved = async () => JSON.parse(await readFile(join(config,"settings.json"),"utf8"));
+  const win=await launch();
+  const width=Number(xdo("getwindowgeometry","--shell",win).match(/WIDTH=(\d+)/)[1]);
+  const click=(x,y)=>xdo("mousemove","--window",win,String(x),String(y),"click","1");
+  xdo("key","ctrl+shift+m","space");
   await delay(400);
-  click(Math.floor(width/2),Math.floor(height/2)+50);
-  await page.waitForURL("https://www.deezer.com/en/");
-  await page.waitForFunction(() => typeof window.__riff === "function");
-  await delay(2600);
+  xdo("key","Tab","Tab","Return");
+  console.log("Waiting for uninstrumented browser login.");
+  await until("sign-in",()=>result.ready?.name==="sign-in" && active().includes("Riff Test Sign In"));
+  assert.deepEqual(result.ready,{name:"sign-in",bridge:"undefined",automated:false});
+  assert.deepEqual(await history(),[]);
+  send("choose");
+  await until("synthetic login",()=>result.approved);
+  xdo("key","ctrl+w");
+  await until("separate browser player",()=>result.ready?.name==="home");
+  assert.equal(result.ready.bridge,"function");
+  await delay(3000);
+  assert.deepEqual(visits,["sign-in","home"]);
+  assert.deepEqual(await history(),[]);
   assert.notEqual(active(),"Riff");
-  assert.equal(await page.evaluate(() => window.__riff("snapshot").signed_in),null);
-  await page.click("button");
-  await until("focus after a separate-window login", () => active() === "Riff");
-  assert.equal(await page.evaluate(() => window.__riff("snapshot").profile_id),42);
-  assert.equal(await other.evaluate(() => typeof window.__riff), "undefined");
-  assert.deepEqual((await history()).map(t=>t.id), [14,12,11]);
-  console.log("Riff Link passed: pairing, profile switch, focus, login recovery, sound quality, FLAC, MP4, strict mode, volume, pause/resume, queue and favorites.");
-} catch (error) {
-  // A failed navigation can include the one-use URL in a Playwright diagnostic.
-  console.error(error.stack.replace(/[0-9a-f]{64}/gi, "[redacted]"));
-  process.exitCode = 1;
+  console.log("Selecting the Family member before starting any track.");
+  send("choose");
+  await until("automatic focus return",()=>active()==="Riff");
+  await until("first track acknowledged",async ()=>(await history())[0]?.id===11);
+  await until("confirmed volume and sound",()=>result.status?.volume===0 && !result.status.paused && !result.status.open);
+  assert.equal(result.status.initial,"lossless");
+  assert.equal(result.status.theme,"spotify");
+  assert.equal((await saved()).browser_session,true);
+  send("state");
+  await until("first snapshot",()=>result.snapshot?.track_id===11);
+  assert.equal(result.snapshot.profile_id,42);
+  assert.equal(result.snapshot.format,"flac");
+  assert.ok(result.status.ready>=2);
+  assert.equal(result.snapshot.quality_status,"matched");
+  assert.equal(result.snapshot.blocked,false);
+  console.log("Selecting standard, high and lossless without resuming the paused stream.");
+  xdo("key","space");
+  await until("pause",()=>result.status.paused);
+  click(width-Math.round(Math.min(32,width*.025))-145,36);
+  await delay(450);
+  for(const [x,expected,kind] of [[607,"standard","standard"],[796,"high","high"],[987,"flac","lossless"]]) {
+    click(x,248);
+    await until("save "+expected,async ()=>(await saved()).preferred===expected);
+    await until("choose "+kind,()=>result.status.current===kind && !result.status.open && result.status.paused);
+    result.snapshot=null;
+    send("state");
+    await until("matched "+kind,()=>result.snapshot?.quality_status==="matched" && result.snapshot.preferred===expected);
+    assert.equal(result.snapshot.format,"flac");
+  }
+  send("reset");
+  await until("external setting",()=>result.status.current==="standard");
+  click(987,248);
+  await until("explicit retry",()=>result.status.current==="lossless" && !result.status.open);
+  xdo("key","Escape");
+  await delay(300);
+  xdo("key","space");
+  await until("resume",()=>!result.status.paused);
+  send("end");
+  await until("automatic queue",async ()=>(await history())[0]?.id===12);
+  await until("album track",()=>result.status.name==="album" && !result.status.paused && result.status.volume===0);
+  assert.equal(result.status.initial,"lossless");
+  assert.equal(result.status.wrong,false);
+  assert.deepEqual((await history()).map(t=>t.id),[12,11]);
+  xdo("key","ctrl+shift+m");
+  await until("unmute",()=>result.status.volume>0.97);
+  console.log("Checking the prepared transition and its volume envelope.");
+  send("transition");
+  await until("transition",()=>result.levels);
+  const levels=result.levels;
+  assert.equal(levels.before,100);
+  assert.equal(levels.after,100);
+  for(const part of [false,true]) assert.ok(levels.samples.some(([second,,v])=>second===part && v>0.1 && v<0.92),JSON.stringify(levels));
+  await until("prepared track",async ()=>(await history())[0]?.id===14);
+  assert.deepEqual(visits,["sign-in","home","first","album"]);
+  send("external");
+  await until("external track",()=>result.status.external);
+  xdo("key","ctrl+l");
+  await until("favorite",()=>result.status.favorite==="true");
+  assert.deepEqual((await history()).map(t=>t.id),[14,12,11]);
+  send("codec");
+  await until("codec reports",()=>result.reports);
+  assert.deepEqual(result.reports.flac,{format:"flac",blocked:false,state:"playing",paused:false});
+  assert.deepEqual(result.reports.untyped,{format:"unknown",blocked:true,state:"paused",paused:true});
+  send("switch");
+  await until("new Family profile",()=>result.status.current==="standard");
+  await until("saved quality on changed profile",()=>result.status.current==="lossless" && !result.status.open);
+  send("state");
+  await until("changed profile",()=>result.snapshot?.profile_id===57);
+  console.log("Restarting Riff with the same profile. No sign-in page should appear.");
+  await stop();
+  result.status=null;
+  await launch();
+  xdo("key","space");
+  await until("session restored",()=>visits.filter(n=>n==="home").length===2);
+  await until("playback after restart",()=>visits.length>5 && result.status?.ready>=2 && !result.status.paused);
+  assert.equal(visits.filter(n=>n==="sign-in").length,1);
+  assert.equal(result.status.initial,"lossless");
+  console.log("Expiring the synthetic session and checking a single new login.");
+  send("expire");
+  await until("expired fixture",()=>result.expired);
+  await stop();
+  await launch();
+  xdo("key","space");
+  await until("fresh sign-in",()=>visits.filter(n=>n==="sign-in").length===2 && active().includes("Riff Test Sign In"));
+  assert.deepEqual(result.ready,{name:"sign-in",bridge:"undefined",automated:false});
+  assert.equal((await saved()).browser_session,false);
+  xdo("key","ctrl+w");
+  await until("guest page",()=>visits.filter(n=>n==="home").length===4);
+  await delay(3500);
+  assert.equal(active(),"Riff");
+  assert.equal(visits.filter(n=>n==="sign-in").length,2);
+  assert.equal((await saved()).browser_session,false);
+  assert.equal(result.error,undefined);
+  await stop();
+  console.log("Passed: extension-free login, Family, focus, resume, quality, FLAC in MP4, strict mode, queue, favorites and transitions.");
+} catch(error) {
+  console.error(error.stack, { visits, result });
+  process.exitCode=1;
 } finally {
-  await browser?.close();
-  app?.kill();
+  if(app && app.exitCode===null)app.kill();
+  if(server){ server.closeAllConnections();server.close(); }
   wm?.kill();
-  await rm(workspace, { recursive:true, force:true, maxRetries:3 });
+  await rm(workspace,{recursive:true,force:true,maxRetries:5});
 }

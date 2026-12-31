@@ -2,7 +2,7 @@ use crate::{
     Message, Sender,
     artwork::Artwork,
     desktop::{self, Shortcuts},
-    engine::{self, PlayerEngine, Session},
+    engine::{self, Session},
     local::{self, LocalPlayer},
     music::{Effect, Input, Music},
     resume::{Resume, Step},
@@ -14,8 +14,8 @@ use anyhow::Result;
 use player_memory::{Action as MemoryAction, Observation, SnapshotOptions, Watchdog};
 use riff_protocol::catalog::Track;
 use riff_protocol::{
-    AudioOptions, ChoiceStatus, Command, Control, Event, Format, Launch, Playback, QualityRule,
-    StreamQuality, Transport,
+    AudioOptions, BrowserFailure, ChoiceStatus, Command, Control, Event, Format, Launch, Playback,
+    QualityRule, StreamQuality, Transport,
 };
 use slint::ComponentHandle;
 use std::time::{Duration, Instant};
@@ -74,7 +74,7 @@ pub struct Controller {
     login_pending: bool,
     profile: Profile,
     config: Settings,
-    session: Option<Box<dyn PlayerEngine>>,
+    session: Option<Session>,
     generation: u64,
     full_visible: bool,
     player_page: bool,
@@ -210,30 +210,6 @@ impl Controller {
                 self.publish_media();
             }
             Message::Tick => self.tick(Instant::now()),
-            Message::LinkReady(id) if self.active(id) => {
-                self.ready = true;
-                self.player_page = true;
-                self.ui.panel().set_link_ready(true);
-                self.ui.panel().set_link_info(
-                    "Войдите в Deezer и выберите профиль Family, если он есть. Вошли в другой вкладке? Нажмите «Проверить вход».".into(),
-                );
-                self.command(Command::Quality(self.config.effective_quality()));
-                self.command(Command::Theme(self.config.theme));
-                self.command(Command::Economy(self.config.economy));
-            }
-            Message::LinkFocus(id) if self.active(id) => {
-                if self.login_pending {
-                    self.ui.panel().set_link_info(
-                        "Ждём подтверждения от Deezer. Завершите вход и выберите профиль в подключённой вкладке.".into(),
-                    );
-                    self.ui.page(0);
-                } else if self.ui.panel().get_page() > 0 {
-                    present(self.ui.studio.window());
-                } else {
-                    self.studio();
-                }
-            }
-            Message::LinkReady(_) | Message::LinkFocus(_) => {}
             Message::Music(result @ Input::Imported(_)) => {
                 let effect = self.music.receive(result);
                 self.effect(effect);
@@ -437,7 +413,7 @@ impl Controller {
         self.session.as_ref().is_some_and(|p| p.generation() == id)
     }
 
-    fn linked_engine(&self) -> bool {
+    fn browser_engine(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.browser())
     }
 
@@ -529,7 +505,7 @@ impl Controller {
     }
 
     fn open_player(&mut self, login: bool) {
-        if self.linked_engine() {
+        if self.browser_engine() {
             if self.ready {
                 self.command(Command::Show);
             } else {
@@ -561,11 +537,9 @@ impl Controller {
             audio: self.audio_options(),
             theme: self.config.theme,
         };
-        match Session::spawn(&launch, self.generation, self.tx.clone()) {
+        match Session::spawn(&launch, self.generation, self.tx.clone(), false) {
             Ok(session) => {
-                self.session = Some(Box::new(session));
-                // The embedded engine receives this configuration in Launch.
-                // Riff Link receives it over the socket once pairing succeeds.
+                self.session = Some(session);
                 self.audio_sent = Some((self.generation, self.music.queue_revision, launch.audio));
                 self.ui.panel().set_loading(true);
                 self.full_visible = !hidden;
@@ -587,7 +561,7 @@ impl Controller {
     }
 
     fn hide_player(&mut self) {
-        if !self.linked_engine() && self.command(Command::Hide) {
+        if !self.browser_engine() && self.command(Command::Hide) {
             self.full_visible = false;
             self.watch();
         }
@@ -726,7 +700,7 @@ impl Controller {
             }
             "open" if self.ui.mini.window().is_visible() && !self.service_view => self.studio(),
             "open" | "login" => {
-                if self.linked_engine() {
+                if self.browser_engine() {
                     self.unlink();
                 }
                 self.login_pending = true;
@@ -778,26 +752,12 @@ impl Controller {
                 }
             }
             "browser" => self.browser_login(),
-            "check-login" if self.ready && self.login_pending && self.linked_engine() => {
-                let sent = self.session.as_ref().is_some_and(|s| s.check_login());
-                self.ui.panel().set_link_info(if sent {
-                    "Завершите вход или выберите профиль в подключённой вкладке. Riff откроется автоматически."
-                } else {
-                    "Нет ответа от Riff Link. Проверьте вкладку Deezer или начните вход заново."
-                }.into());
-            }
             "unlink" => {
+                let pending = self.login_pending;
                 self.unlink();
-                self.issue("Связь с вкладкой отключена.");
-            }
-            "link-folder" => {
-                if crate::browser::export()
-                    .and_then(|path| open::that_detached(path).map_err(Into::into))
-                    .is_err()
-                {
-                    self.ui
-                        .panel()
-                        .set_link_info("Не удалось открыть папку расширения.".into());
+                if !pending && self.config.browser_session {
+                    self.config.browser_session = false;
+                    self.save();
                 }
             }
             "mini" => self.mini(),
@@ -989,12 +949,43 @@ impl Controller {
             }
         } else if play {
             let hidden = self.pending_resume.is_some() && self.ui.tray.is_some();
-            self.launch(!self.config.returning, hidden);
+            if self.config.browser_session {
+                self.browser_login();
+            } else {
+                self.launch(!self.config.returning, hidden);
+            }
         }
     }
 
     fn player_event(&mut self, event: Event) {
         match event {
+            Event::SigningIn => {
+                self.ui.panel().set_link_info(
+                    "Войдите на сайте Deezer. После выбора профиля закройте окно браузера. Riff откроется сам.".into(),
+                );
+            }
+            Event::CheckingAccount => {
+                self.ui
+                    .panel()
+                    .set_link_info("Проверяем вход в Deezer…".into());
+            }
+            Event::ChooseProfile => {
+                self.login_pending = true;
+                self.ui.panel().set_linked(false);
+                self.ui.panel().set_linking(true);
+                self.ui
+                    .panel()
+                    .set_link_info("Выберите свой профиль Family в окне Deezer.".into());
+            }
+            Event::BrowserFailed(problem) => self.browser_failed(problem),
+            Event::Ready if self.browser_engine() => {
+                self.ready = true;
+                self.player_page = true;
+                self.ui.panel().set_link_ready(true);
+                self.command(Command::Quality(self.config.effective_quality()));
+                self.command(Command::Theme(self.config.theme));
+                self.command(Command::Economy(self.config.economy));
+            }
             Event::Ready => {
                 self.ready = true;
                 self.ui.running(true);
@@ -1004,6 +995,10 @@ impl Controller {
                 if self.full_visible {
                     self.ui.hide();
                 }
+            }
+            Event::Close if self.browser_engine() => {
+                self.unlink();
+                self.issue("Окно Deezer закрыто. Включите трек, чтобы продолжить.");
             }
             Event::Close if !self.service_view => {
                 self.hide_player();
@@ -1183,7 +1178,7 @@ impl Controller {
                 "Включите трек для определения формата."
             } else if info.format == riff_protocol::Format::Unknown {
                 "Плеер ещё не сообщил формат источника."
-            } else if self.linked_engine() {
+            } else if self.browser_engine() {
                 "По данным активного источника в браузере."
             } else {
                 "По данным встроенного плеера Deezer."
@@ -1224,9 +1219,9 @@ impl Controller {
 
     fn ended(&mut self) {
         self.ui.quality_status(ChoiceStatus::Idle);
-        if self.linked_engine() {
+        if self.browser_engine() {
             self.unlink();
-            self.issue("Связь с браузером прервалась. Чтобы подключиться, нажмите «Войти».");
+            self.issue("Окно Deezer закрылось. Попробуйте открыть его снова.");
             return;
         }
         self.session.take();
@@ -1318,7 +1313,7 @@ impl Controller {
             self.action("clear");
         }
         if self.session.is_some()
-            && !self.linked_engine()
+            && !self.browser_engine()
             && !self.ready
             && now.duration_since(self.startup) > Duration::from_secs(30)
         {
@@ -1393,7 +1388,7 @@ impl Controller {
     }
 
     fn watch(&mut self) {
-        if self.linked_engine() {
+        if self.browser_engine() {
             return;
         }
         let known = self.last_sample.is_some_and(|at| at.elapsed() <= STALE);
@@ -1435,7 +1430,7 @@ impl Controller {
                 if !self.player_page
                     && !self.full_visible
                     && self.session.is_some()
-                    && !self.linked_engine() =>
+                    && !self.browser_engine() =>
             {
                 // Return to a usable Deezer form after cancelling the handoff.
                 self.command(Command::Login);
@@ -1615,7 +1610,7 @@ impl Controller {
     }
 
     fn account(&mut self) {
-        if self.session.is_some() && self.ui.studio.get_connected() && !self.linked_engine() {
+        if self.session.is_some() && self.ui.studio.get_connected() && !self.browser_engine() {
             self.open_player(!self.config.returning);
         } else {
             self.ui.page(0);
@@ -1728,6 +1723,8 @@ impl Controller {
             self.login_pending = true;
             if self.session.is_some() {
                 self.open_player(true);
+            } else if self.config.browser_session {
+                self.browser_login();
             } else if self.config.returning {
                 self.launch(false, true);
                 self.issue("Проверяем сессию Deezer…");
@@ -1781,23 +1778,31 @@ impl Controller {
         if let Some(true) = info.signed_in {
             self.ui.studio.set_connected(true);
             self.ui.studio.set_account("Профиль".into());
-            if self.linked_engine() && (self.login_pending || self.music.profile != info.profile_id)
+            if self.browser_engine()
+                && (self.login_pending || self.music.profile != info.profile_id)
             {
                 let profile = info
                     .profile_id
                     .map_or_else(String::new, |id| format!("Профиль №{id}. "));
                 self.ui.panel().set_link_info(
-                    format!("{profile}Сменить профиль Family можно во вкладке Deezer. Оставьте её открытой для музыки.").into()
+                    format!(
+                        "{profile}Для смены профиля Family или выхода из аккаунта откройте Deezer."
+                    )
+                    .into(),
                 );
             }
             self.music.set_profile(info.profile_id);
-            if !self.config.returning && !self.linked_engine() {
-                self.config.returning = true;
+            let browser = self.browser_engine();
+            if self.config.browser_session != browser || !browser && !self.config.returning {
+                self.config.browser_session = browser;
+                if !browser {
+                    self.config.returning = true;
+                }
                 self.save();
             }
             if self.login_pending {
                 self.login_pending = false;
-                if self.linked_engine() {
+                if self.browser_engine() {
                     if self.media.is_none() {
                         self.media =
                             desktop::media_controls(self.ui.studio.window(), self.tx.clone());
@@ -1806,7 +1811,11 @@ impl Controller {
                     self.ui.panel().set_linked(true);
                     self.ui.running(true);
                     self.ui.panel().set_account_open(false);
-                    // Riff Link sends Focus immediately after the confirmed snapshot.
+                    if self.ui.panel().get_page() > 0 {
+                        present(self.ui.studio.window());
+                    } else {
+                        self.studio();
+                    }
                 } else {
                     self.studio();
                 }
@@ -1816,36 +1825,25 @@ impl Controller {
                     self.issue("Вход в Deezer выполнен.");
                 }
             }
-        } else if info.signed_in == Some(false)
-            && (self.linked_engine() || self.ui.studio.get_connected())
-        {
-            if self.ui.studio.get_connected() {
-                let browser = self.linked_engine();
-                self.ui.studio.set_connected(false);
-                self.ui.studio.set_account("Войти".into());
-                self.ui.panel().set_linked(false);
-                self.ui.panel().set_linking(browser);
-                self.ui.panel().set_link_info(
-                    if browser {
-                        "Войдите в Deezer в подключённой вкладке браузера."
-                    } else {
-                        ""
-                    }
-                    .into(),
-                );
-                self.login_pending = browser;
-                if !browser && self.config.returning {
-                    self.config.returning = false;
-                    self.save();
-                }
-                self.pending_track = None;
-                self.requested_at = None;
-                self.pending_resume = None;
-                self.music.set_profile(None);
-                if self.local.is_none() {
-                    self.music.forget_playing();
-                    self.apply_playback(Playback::default());
-                }
+        } else if info.signed_in == Some(false) && self.ui.studio.get_connected() {
+            self.ui.studio.set_connected(false);
+            self.ui.studio.set_account("Войти".into());
+            self.ui.panel().set_linked(false);
+            self.ui.panel().set_linking(false);
+            self.ui.panel().set_link_info("".into());
+            self.login_pending = false;
+            if self.config.returning || self.config.browser_session {
+                self.config.returning = false;
+                self.config.browser_session = false;
+                self.save();
+            }
+            self.pending_track = None;
+            self.requested_at = None;
+            self.pending_resume = None;
+            self.music.set_profile(None);
+            if self.local.is_none() {
+                self.music.forget_playing();
+                self.apply_playback(Playback::default());
             }
             return true;
         } else if info.signed_in == Some(false) && self.login_pending && !self.full_visible {
@@ -1853,7 +1851,7 @@ impl Controller {
             self.open_player(true);
             return true;
         }
-        if self.linked_engine() && self.login_pending {
+        if self.browser_engine() && self.login_pending {
             return true;
         }
         if self.local.is_some() {
@@ -1888,7 +1886,7 @@ impl Controller {
         // exactly our next song. Advance the queue without a second Play.
         if info.signed_in.is_none() && info.handoff_from.is_some() {
             // A transient Family chooser must neither advance nor detach
-            // the queue before the extension confirms the active profile.
+            // the queue before the player confirms the active profile.
             return true;
         }
         if let Some((generation, revision, plan)) = self.audio_sent
@@ -1948,56 +1946,96 @@ impl Controller {
     }
 
     fn browser_login(&mut self) {
-        if self.linked_engine() {
+        if self.browser_engine() {
             self.open_player(true);
             return;
         }
+        let restore = self.config.browser_session;
+        let launch = Launch {
+            geometry: self.config.geometry,
+            login: !restore,
+            economy: self.config.economy,
+            hidden: true,
+            resume: None,
+            quality: self.config.effective_quality(),
+            audio: self.audio_options(),
+            theme: self.config.theme,
+        };
         self.generation = self.generation.wrapping_add(1);
-        match crate::browser::Browser::start(self.generation, self.tx.clone()) {
-            Ok(browser) => {
-                // A browser tab has no embedded-player window. This also covers
-                // switching to Google from the standalone --player view.
-                self.service_view = false;
-                if self.local.is_none() {
-                    self.music.forget_playing();
-                    self.ui.running(false);
-                    self.apply_playback(Playback::default());
-                }
-                self.session = Some(Box::new(browser));
-                self.ui.studio.set_connected(false);
-                self.ui.studio.set_account("Вход…".into());
-                self.music.set_profile(None);
-                self.login_pending = true;
-                self.hibernating = false;
-                self.ready = false;
-                self.player_page = false;
-                self.full_visible = false;
-                self.requested_at = None;
-                self.last_sample = None;
-                self.pending_resume = None;
-                self.ui.panel().set_loading(false);
-                self.ui.panel().set_linked(false);
-                self.ui.panel().set_link_ready(false);
-                self.ui.panel().set_link_path(
-                    crate::browser::extension_path()
-                        .map(|p| p.to_string_lossy().as_ref().into())
-                        .unwrap_or_default(),
-                );
-                self.ui.panel().set_linking(true);
-                self.ui.panel().set_link_info(
-                    "Для первого подключения установите Riff Link по инструкции в браузере.".into(),
-                );
-                self.ui.panel().set_account_open(true);
+        let Ok(browser) = Session::spawn(&launch, self.generation, self.tx.clone(), true) else {
+            self.player_failed("Не удалось запустить плеер. Проверьте установку Riff.");
+            return;
+        };
+        self.service_view = false;
+        if self.local.is_none() {
+            self.music.forget_playing();
+            self.ui.running(false);
+            self.apply_playback(Playback::default());
+        }
+        self.session = Some(browser);
+        self.audio_sent = None;
+        self.ui.studio.set_connected(false);
+        self.ui.studio.set_account("Вход…".into());
+        self.music.set_profile(None);
+        self.login_pending = true;
+        self.hibernating = false;
+        self.ready = false;
+        self.player_page = false;
+        self.full_visible = false;
+        self.requested_at = None;
+        self.last_sample = None;
+        self.pending_resume = None;
+        self.ui.panel().set_loading(false);
+        self.ui.panel().set_linked(false);
+        self.ui.panel().set_link_ready(false);
+        self.ui.panel().set_linking(true);
+        self.ui.panel().set_link_info(
+            if restore {
+                "Проверяем вход в Deezer…"
+            } else {
+                "Открываем окно входа…"
             }
-            Err(_) => {
-                self.ui.panel().set_account_open(false);
-                self.issue("Не удалось открыть вход в браузере. Проверьте браузер по умолчанию.");
-            }
+            .into(),
+        );
+        if !restore || self.pending_track.is_none() {
+            self.ui.panel().set_account_open(true);
+        } else {
+            self.issue("Подключаем Deezer…");
         }
     }
 
+    fn browser_failed(&mut self, problem: BrowserFailure) {
+        let resume = self.config.browser_session && self.login_pending;
+        if problem == BrowserFailure::SignedOut {
+            self.config.browser_session = false;
+            self.save();
+            if resume {
+                // A stored session has expired. Keep the requested song and
+                // offer the normal browser sign-in once, without a retry loop.
+                self.session.take();
+                self.browser_login();
+                return;
+            }
+        }
+        self.player_failed(match problem {
+            BrowserFailure::Missing => {
+                "Для входа через Google нужен Chrome, Edge или Chromium. Можно войти по почте."
+            }
+            BrowserFailure::Busy => "Закройте предыдущее окно входа Deezer и повторите попытку.",
+            BrowserFailure::SignedOut => {
+                "Deezer не подтвердил вход. Войдите и дождитесь появления своего профиля."
+            }
+            BrowserFailure::Unavailable => {
+                "Не удалось открыть плеер. Обновите Chrome или Edge либо войдите по почте."
+            }
+            BrowserFailure::TimedOut => {
+                "Deezer не ответил. Проверьте подключение и повторите вход."
+            }
+        });
+    }
+
     fn unlink(&mut self) {
-        if !self.linked_engine() {
+        if !self.browser_engine() {
             return;
         }
         self.disconnect_engine();

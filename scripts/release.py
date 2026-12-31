@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Prepare a stable release locally, or print its notes in the CI workflow."""
 import argparse
-import json
 from pathlib import Path
 import re
 import tomllib
@@ -27,7 +26,6 @@ def prepare(root, new, lines):
     manifest = root / "Cargo.toml"
     lock = root / "Cargo.lock"
     history = root / "CHANGELOG.md"
-    extension = root / "browser/manifest.json"
     toml = manifest.read_text("utf-8")
     previous = tomllib.loads(toml)["workspace"]["package"]["version"]
     if parse(new) <= parse(previous):
@@ -44,17 +42,11 @@ def prepare(root, new, lines):
             raise ValueError(f"Проверьте версию {package} в Cargo.lock")
         locked = locked.replace(old, old.replace(previous, new))
     tomllib.loads(locked)
-    link = json.loads(extension.read_text("utf-8"))
-    if link.get("version") != previous:
-        raise ValueError("Проверьте версию в browser/manifest.json")
-    link["version"] = new
-    linked = json.dumps(link, ensure_ascii=False, indent=2) + "\n"
     changelog = history.read_text("utf-8")
     head, body = changelog.split("\n\n", 1)
     entry = "\n".join("- " + line.strip() for line in lines)
     manifest.write_text(replacement, encoding="utf-8", newline="\n")
     lock.write_text(locked, encoding="utf-8", newline="\n")
-    extension.write_text(linked, encoding="utf-8", newline="\n")
     history.write_text(f"{head}\n\n## {new}\n\n{entry}\n\n{body}", encoding="utf-8", newline="\n")
 
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       browser:
-        description: Run Riff Link in Chrome for Testing with an isolated profile
+        description: Test the extension-free browser player in an isolated profile
         type: boolean
         default: false
 
@@ -34,7 +34,7 @@ jobs:
         include:
           - { name: linux-x64, os: ubuntu-24.04, platform: linux }
           - { name: windows-x64, os: windows-2025, platform: windows }
-          - { name: macos-arm64, os: macos-15, platform: macos }
+          - { name: macos-arm64, os: macos-26, platform: macos }
           - { name: macos-x64, os: macos-15-intel, platform: macos }
     defaults:
       run:
@@ -85,7 +85,7 @@ jobs:
         run: cargo test --workspace --locked --no-run
       - name: Test the native workspace
         timeout-minutes: 8
-        # Keep the latency measurement separate from the slow-reader stress test.
+        # Do not let timing-sensitive playback tests compete with stress tests.
         env:
           RUST_TEST_THREADS: "1"
         run: cargo test --workspace --locked
@@ -99,11 +99,21 @@ jobs:
           /usr/bin/python3 scripts/memory_stress.py --quick --release
           /usr/bin/python3 scripts/memory_stress.py --quick --release --theme covers
           /usr/bin/python3 scripts/memory_stress.py --quick --release --theme spotify
-      - name: Exercise Riff Link with a synthetic Family account
-        if: runner.os == 'Linux' && inputs.browser
+      - name: Check browser transport on Windows and macOS
+        if: runner.os != 'Linux' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
         run: |
           npm ci --ignore-scripts
-          node_modules/.bin/playwright-core install --with-deps chromium
+          node_modules/.bin/playwright-core install chromium --no-shell
+          CHROMIUM="$(node -p "require('playwright-core').chromium.executablePath()" | tr -d '\r')"
+          export CHROMIUM
+          cargo test --locked -p riff-browser playback_uses_only_the_fresh_window -- --ignored --nocapture
+      - name: Check browser sign-in, Family, quality and session reuse
+        if: runner.os == 'Linux' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
+        run: |
+          npm ci --ignore-scripts
+          node_modules/.bin/playwright-core install --with-deps chromium --no-shell
+          CHROMIUM="$(node -p "require('playwright-core').chromium.executablePath()")"
+          export CHROMIUM
           # Ubuntu 24.04 restricts user namespaces for downloaded browsers.
           # Attach a temporary AppArmor rule to this root-owned copy only.
           # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -127,7 +137,11 @@ jobs:
             sudo apparmor_parser -a "$profile"
             trap 'sudo apparmor_parser -R "$profile"' EXIT
           fi
-          npm run test:browser -- target/release/riff
+          xvfb-run -a cargo test --locked -p riff-browser playback_uses_only_the_fresh_window -- --ignored
+          # Only the test helper can use the loopback fixture. The release
+          # binaries above have no test endpoints or browser override.
+          cargo build --workspace --locked --features ui-test
+          npm run test:browser -- target/debug/riff
       - name: Package native binaries
         run: python scripts/package.py ${{ matrix.platform }}
       - name: Smoke-test packaged installers

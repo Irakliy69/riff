@@ -5,12 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+ui-test = ["riff-browser/ui-test"]
+
 [dependencies]
 anyhow.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
 url.workspace = true
 riff-protocol.workspace = true
+riff-browser = { path = "../riff-browser" }
 base64 = "0.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
