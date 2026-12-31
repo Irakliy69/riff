@@ -74,13 +74,17 @@ const song = (id, flac) => `<!doctype html><title>Test player</title>
     </fieldset>
   </div>
   <audio muted><source type="audio/flac" src="data:audio/flac;base64,${flac}"></audio>
-  <main>
-    ${Number(id) === 12 ? '<button data-testid="album-play_small-button" onclick="window.wrongSelection=true">Listen</button><div role="row" aria-rowindex="2"><h2 data-testid="title">2. Test 12</h2>' : ""}
+  <div role="main">
+    ${Number(id) === 12 ? '<button data-testid="album-play_small-button" onclick="window.wrongSelection=true">Listen</button><div role="row" aria-rowindex="2"><h2 data-testid="title">2. Test 12</h2>' : `
+      <ul><li><ul role="group"><li><button data-testid="track_mix-play-button" onclick="window.wrongSelection=true">Other track</button></li></ul></li></ul>
+      <section><ul role="group"><li>`}
     <button ${Number(id) === 12 ? 'aria-label="Play Test 12 by Riff"' : 'data-testid="track_mix-play-button"'}
-        onclick="window.qualityAtPlay=document.querySelector('input:checked').value; document.querySelector('audio').play()">Listen</button>
-    ${Number(id) === 12 ? "</div>" : ""}
-    <button data-testid="player-favorite" aria-pressed="false" onclick="this.setAttribute('aria-pressed','true')">Like</button>
-  </main>`;
+        onclick="window.playClicks=(window.playClicks||0)+1; window.qualityAtPlay=document.querySelector('input:checked').value; document.querySelector('audio').play()"><span data-testid="PlayFilledIcon"></span>Listen</button>
+    ${Number(id) === 12 ? "</div>" : '</li><li><button data-testid="song-favorite-button" onclick="window.wrongSelection=true">Add</button></li></ul></section>'}
+  </div>
+  <div data-testid="miniplayer_container">
+    <button data-testid="add_to_favorite_button_off" aria-pressed="false" onclick="this.setAttribute('aria-pressed','true')">Like</button>
+  </div>`;
 
 async function transition() {
     const audio = document.querySelector("audio");
@@ -205,7 +209,8 @@ function fixture(name, fragment, silence) {
         mediaError:audio.error?.code, ended:audio.ended,
         open:sound().getAttribute("aria-expanded")==="true", initial:window.qualityAtPlay,
         wrong:!!window.wrongSelection, theme:document.documentElement.dataset.riff,
-        favorite:document.querySelector('[data-testid="player-favorite"]').getAttribute("aria-pressed"),
+        favorite:document.querySelector('[data-testid="add_to_favorite_button_off"]').getAttribute("aria-pressed"),
+        clicks:window.playClicks || 0,
         external:window.samples>=2};
       const next = JSON.stringify(data);
       if (next !== last) { last=next; post("status",data); }
@@ -336,6 +341,8 @@ try {
   await until("first track acknowledged",async ()=>(await history())[0]?.id===11);
   await until("confirmed volume and sound",()=>result.status?.volume===0 && !result.status.paused && !result.status.open);
   assert.equal(result.status.initial,"lossless");
+  assert.equal(result.status.clicks,1);
+  assert.equal(result.status.wrong,false);
   assert.equal(result.status.theme,"spotify");
   assert.equal((await saved()).browser_session,true);
   send("state");

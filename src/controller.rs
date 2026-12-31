@@ -1143,6 +1143,9 @@ impl Controller {
     }
 
     fn apply_playback(&mut self, mut info: Playback) {
+        if let Some(track) = self.music.playing.as_ref() {
+            fill_catalog_metadata(&mut info, track);
+        }
         if let Some(volume) = info.volume.filter(|v| *v > 0) {
             self.last_volume = volume;
         }
@@ -1160,9 +1163,13 @@ impl Controller {
         if art_changed {
             self.cover_local = local.cloned();
             self.cover_id = self.cover_id.wrapping_add(1);
-            self.cover = None;
-            self.ui.studio.set_track_art(slint::Image::default());
-            self.ui.mini.set_cover(slint::Image::default());
+            // A higher-resolution copy can arrive with the first playback
+            // snapshot. Keep the known cover visible until it is replaced.
+            if changed || info.cover.is_none() {
+                self.cover = None;
+                self.ui.studio.set_track_art(slint::Image::default());
+                self.ui.mini.set_cover(slint::Image::default());
+            }
             self.artwork.update(
                 self.cover_id,
                 &info,
@@ -1753,19 +1760,16 @@ impl Controller {
         if let Some(track) = &self.pending_track {
             let id = track.id;
             if self.command(Command::Track(id)) {
-                let title = track.title.clone();
-                let artist = track.artist.clone();
-                let album = track.album.clone();
+                let mut pending = Playback {
+                    track_id: Some(id),
+                    state: Transport::Paused,
+                    ..Default::default()
+                };
+                fill_catalog_metadata(&mut pending, track);
                 self.requested_at = Some(Instant::now());
                 self.guard = SourceGuard::default();
                 self.music.forget_playing();
-                self.apply_playback(Playback {
-                    title,
-                    artist,
-                    album,
-                    state: Transport::Paused,
-                    ..Default::default()
-                });
+                self.apply_playback(pending);
             } else {
                 self.pending_track = None;
                 self.issue("Плеер Deezer не ответил. Выберите трек ещё раз.");
@@ -2120,9 +2124,72 @@ fn matches_track(track: &Track, info: &Playback) -> bool {
         && track.artist.to_lowercase() == info.artist.to_lowercase()
 }
 
+// Fill in only the public metadata of the exact catalogue selection.
+// The site may update its media session a few seconds after playback starts.
+fn fill_catalog_metadata(info: &mut Playback, track: &Track) {
+    if track.local.is_some() || track.id == 0 || !matches_track(track, info) {
+        return;
+    }
+    if info.title.is_empty() {
+        info.title.clone_from(&track.title);
+    }
+    if info.artist.is_empty() {
+        info.artist.clone_from(&track.artist);
+    }
+    if info.album.is_empty() {
+        info.album.clone_from(&track.album);
+    }
+    if info.cover.is_none() && riff_protocol::is_cover_url(&track.cover) {
+        info.cover = Some(track.cover.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_song_and_late_snapshots_use_the_selected_catalog_cover() {
+        let track = Track {
+            id: 8,
+            title: "Test".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            cover: "https://cdn-images.dzcdn.net/images/cover/ab/250x250.jpg".into(),
+            ..Default::default()
+        };
+        let mut info = Playback {
+            track_id: Some(8),
+            ..Default::default()
+        };
+        fill_catalog_metadata(&mut info, &track);
+        assert_eq!(info.cover.as_deref(), Some(track.cover.as_str()));
+        assert_eq!(info.title, track.title);
+        assert_eq!(info.artist, track.artist);
+        assert_eq!(info.album, track.album);
+        assert_eq!(info.state, Transport::Unknown);
+        info.track_id = None;
+        info.cover = None;
+        fill_catalog_metadata(&mut info, &track);
+        assert_eq!(info.cover.as_deref(), Some(track.cover.as_str()));
+        let better = "https://cdn-images.dzcdn.net/images/cover/ab/500x500.png";
+        info.cover = Some(better.into());
+        fill_catalog_metadata(&mut info, &track);
+        assert_eq!(info.cover.as_deref(), Some(better));
+        info.cover = None;
+        info.track_id = Some(9);
+        fill_catalog_metadata(&mut info, &track);
+        assert_eq!(info.cover, None);
+        info.track_id = Some(8);
+        fill_catalog_metadata(
+            &mut info,
+            &Track {
+                cover: "file:///test.png".into(),
+                ..track
+            },
+        );
+        assert_eq!(info.cover, None);
+    }
     #[test]
     fn album_title_matches_utf16_in_the_web_player() {
         assert_eq!(AudioOptions::title_key("  Трек 🎧 "), Some(493471912));

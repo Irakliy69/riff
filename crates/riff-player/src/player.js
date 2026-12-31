@@ -60,15 +60,16 @@
 
   const find = selector => document.querySelector(selector);
   const buttons = {
-    play: '.player-controls [data-testid="PlayIcon"],[data-testid="play_button"],[data-testid="player-play"]',
-    pause: '.player-controls [data-testid="PauseIcon"],[data-testid="pause_button"],[data-testid="player-pause"]',
+    play: '.player-controls [data-testid="PlayIcon"],[data-testid="play_button"],[data-testid="play_button_play"],[data-testid="player-play"]',
+    pause: '.player-controls [data-testid="PauseIcon"],[data-testid="pause_button"],[data-testid="play_button_pause"],[data-testid="player-pause"]',
     nexttrack: '.player-controls [data-testid="StepForwardIcon"],[data-testid="next_track_button"],[data-testid="player-next"]',
     previoustrack: '.player-controls [data-testid="StepBackwardIcon"],[data-testid="previous_track_button"],[data-testid="player-previous"]',
-    favorite: '.player-bottom [data-testid="HeartIcon"],.player-bottom [data-testid="HeartFillIcon"],[data-testid="player-favorite"],.player-track [data-testid*="avorite"]',
+    favorite: '.player-bottom [data-testid="HeartIcon"],.player-bottom [data-testid="HeartFillIcon"],[data-testid="player-favorite"],.player-track [data-testid*="avorite"],[data-testid="add_to_favorite_button_off"],[data-testid="add_to_favorite_button_on"]',
     lyrics: '.player-bottom [data-testid="LyricsIcon"],.player-bottom [data-testid="MicrophoneIcon"],[data-testid="player-lyrics"],[data-testid="lyrics_button"]',
   };
   const button = name => {
-    const bar = find('.player-controls, .player-bottom, .player-control-bar, [data-testid="player"]');
+    const bar = find('[data-testid="miniplayer_container"]') ||
+      find('.player-controls, .player-bottom, .player-control-bar, [data-testid="player"]');
     const inside = bar?.querySelector(buttons[name]);
     if (inside) return inside.closest("button");
     // Generic play buttons also occur on album cards. Never click one of those.
@@ -154,7 +155,9 @@
     return { signed_in: !visitor && visible(menu) ? true : null, profile_id };
   }
   function songId(track) {
-    return numeric(track?.SNG_ID) || idFromLink(find('.player-track a[href*="/track/"],.player-control-bar a[href*="/track/"]'), "track");
+    return numeric(track?.SNG_ID) ||
+      idFromLink(find('.player-track a[href*="/track/"],.player-control-bar a[href*="/track/"]'), "track") ||
+      idFromLink(find('[data-testid="miniplayer_container"] [data-testid="item_title"] a[href*="/track/"],[data-testid="miniplayer_container"] a[data-testid="item_title"][href*="/track/"]'), "track");
   }
 
   // The host navigates to a public Deezer track page after an explicit user
@@ -317,17 +320,40 @@
       controls[0] : null;
   }
 
+  const songRows = '[role="row"],[data-testid="track-item"],.datagrid-row,li,tr';
+  const playButtons = 'button[data-testid="track_mix-play-button"],button[data-testid="play_button"],button[data-testid="play-button"],button[aria-label="Play"],button[aria-label="Слушать"],button[aria-label="Воспроизвести"],button [data-testid="PlayIcon"]';
+
+  function trackButton(main) {
+    const primary = new Set(), fallback = new Set();
+    for (const node of main?.querySelectorAll(playButtons) ?? []) {
+      const button = node.closest("button");
+      if (!visible(button)) continue;
+      const dedicated = button.getAttribute("data-testid") === "track_mix-play-button";
+      const row = button.closest(songRows);
+      if (row) {
+        // Deezer renders the track header as a list of actions. Only
+        // accept its dedicated Listen button, never a similar button
+        // inside a recommendation, track row or second enclosing list.
+        const group = row.parentElement;
+        if (!dedicated || !row.matches?.("li") || !group?.matches('[role="group"]') ||
+            group.closest(songRows)) continue;
+      }
+      (dedicated ? primary : fallback).add(button);
+    }
+    const choices = primary.size ? primary : fallback;
+    return choices.size === 1 ? choices.values().next().value : null;
+  }
+
   function selectSong(id) {
     if (!numeric(id) || selected === id || !account().signed_in || selector.waitBeforePlay()) return;
     if (currentId() === id && transport(player()) === "playing") { selected = id; owner = null; return; }
     const path = "/track/" + id;
     const anchor = find('main a[href$="' + path + '"],.datagrid a[href$="' + path + '"]');
-    const rows = '[role="row"],[data-testid="track-item"],.datagrid-row,li,tr';
-    const row = anchor?.closest(rows);
+    const row = anchor?.closest(songRows);
     const route = location.pathname?.replace(/\/$/,"");
     const exact = route?.endsWith(path);
-    const play = 'button[data-testid="track_mix-play-button"],button[data-testid="play_button"],button[data-testid="play-button"],button[aria-label="Play"],button[aria-label="Слушать"],button[aria-label="Воспроизвести"],button [data-testid="PlayIcon"]';
-    let target = row?.querySelector(play)?.closest("button");
+    let target = exact ? trackButton(find('main,[role="main"],.page-content')) : null;
+    if (!target) target = row?.querySelector(playButtons)?.closest("button");
     if (!target && plan.current === id && plan.album && route?.endsWith("/album/"+plan.album)) {
       target = albumButton(id, find('main,[role="main"],.page-content'), plan.titleKey);
       if (!target) {
@@ -339,14 +365,6 @@
           location.assign("https://www.deezer.com/en/track/"+id);
         }
         return;
-      }
-    }
-    if (!target && exact) {
-      const main = find('main,[role="main"],.page-content');
-      // Exclude the suggestions list even if the song itself has no play button.
-      for (const node of main?.querySelectorAll(play) ?? []) {
-        const button = node.closest("button");
-        if (button && !button.closest(rows)) { target = button; break; }
       }
     }
     if (!target || target.disabled || target.getAttribute("aria-disabled") === "true") return;
@@ -415,7 +433,8 @@
     const art = meta?.artwork;
     const picture = art && (art.find(item => /^(384|400|500|512)x/.test(item.sizes))
         || art.find(item => /^(250|256|300)x/.test(item.sizes)) || art[0]);
-    const src = picture?.src || find(".player-track img, .player-bottom img")?.src;
+    const src = picture?.src || find(".player-track img, .player-bottom img")?.src ||
+      find('[data-testid="miniplayer_container"] [data-testid="item_cover"] img,[data-testid="miniplayer_container"] img[data-testid="item_cover"]')?.src;
     const favorite = button("favorite")?.getAttribute("aria-pressed");
     const elapsed = clock && state === "playing" ? (performance.now() - clock.time) * clock.rate / 1000 : 0;
     const position = audio?.currentTime ?? safe(() => dz?.getPosition?.()) ?? ((clock?.current || 0) + elapsed);
@@ -449,8 +468,10 @@
       ended,
       state: report.blocked && audio?.paused ? "paused" : state,
       ...report,
-      title: text(meta?.title) || text(track?.SNG_TITLE) || text(find('.player-track a[href*="/track/"],.player-bottom .track-link')?.textContent),
-      artist: text(meta?.artist) || text(track?.ART_NAME) || text(find('.player-track a[href*="/artist/"],.player-bottom a[href*="/artist/"]')?.textContent),
+      title: text(meta?.title) || text(track?.SNG_TITLE) || text(find('.player-track a[href*="/track/"],.player-bottom .track-link')?.textContent) ||
+        text(find('[data-testid="miniplayer_container"] [data-testid="item_title"]')?.textContent),
+      artist: text(meta?.artist) || text(track?.ART_NAME) || text(find('.player-track a[href*="/artist/"],.player-bottom a[href*="/artist/"]')?.textContent) ||
+        text(find('[data-testid="miniplayer_container"] [data-testid="item_subtitle"]')?.textContent),
       album: text(meta?.album) || text(track?.ALB_TITLE),
       cover: typeof src === "string" && src.length <= 512 ? src : null,
       favorite: favorite === "true" || favorite === "false" ? favorite === "true" : null,

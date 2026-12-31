@@ -871,6 +871,80 @@ test("exact song page skips unrelated rows and can fall back from a breadcrumb t
   assert.deepEqual(clicks, [7]);
 });
 
+// Deezer's track action bar is a <ul role="group">, with one <li> per
+// action. A list of recommendations may contain a very similar Play icon.
+function trackActions() {
+  const p = page(), clicks = [], controls = [];
+  p.context.USER = { USER_ID: 42 };
+  p.context.location.pathname = "/ru/track/7/";
+  p.elements.set('main,[role="main"],.page-content', {querySelectorAll: () => controls});
+  function add(name, { group = true, nested = false, testid = "track_mix-play-button" } = {}) {
+    const list = { matches: selector => group && selector.includes('role="group"'),
+      closest: () => nested ? {} : null };
+    const li = { matches: selector => selector === "li", parentElement:list };
+    const button = {
+      closest: selector => selector === "button" ? button : li,
+      getAttribute: name => name === "data-testid" ? testid : null,
+      click: () => clicks.push(name),
+    };
+    controls.push(button);
+    return button;
+  }
+  return { ...p, clicks, add };
+}
+
+test("the Listen action in a track header list starts the requested song exactly once", () => {
+  const {run,add,clicks,elements} = trackActions();
+  add("recommendation", { nested:true });
+  add("generic", { testid:"play_button" });
+  add("other list", { group:false });
+  const target = add("requested");
+  run({select: 8});
+  elements.set(CHOOSER, {});
+  run({select: 7});
+  elements.delete(CHOOSER);
+  target.disabled = true;
+  run({select: 7});
+  assert.deepEqual(clicks, []);
+  target.disabled = false;
+  run({select: 7});
+  run({select: 7});
+  assert.deepEqual(clicks, ["requested"]);
+});
+
+test("no track matches a nested group or two conflicting header actions", () => {
+  const {run,add,clicks} = trackActions();
+  add("in a recommendation", {nested:true});
+  run({select: 7});
+  add("one");
+  add("two");
+  run({select: 7});
+  assert.deepEqual(clicks, []);
+});
+
+test("the current Deezer transport works without Media Session action handlers", () => {
+  const {run,elements} = page();
+  const clicked = [];
+  let state = "play";
+  const bar = {querySelector(selector) {
+    const name = ["play_button_"+state, "next_track_button", "previous_track_button",
+      "add_to_favorite_button_off"].find(id => selector.includes('"'+id+'"'));
+    if (!name) return null;
+    const target = { closest: () => target, getAttribute: () => null,
+      click: () => { clicked.push(name); if (name.startsWith("play_button_")) state = state === "play" ? "pause" : "play"; } };
+    return target;
+  }};
+  elements.set('[data-testid="miniplayer_container"]', bar);
+  run("play");
+  assert.equal(run("snapshot").state, "playing");
+  run("pause");
+  run("next");
+  run("previous");
+  run("favorite");
+  assert.deepEqual(clicked, ["play_button_play","play_button_pause","next_track_button",
+    "previous_track_button","add_to_favorite_button_off"]);
+});
+
 function planned(options = {}) {
   const p = requested();
   p.context.dzPlayer.getNextSong = () => ({ SNG_ID: 8 });
