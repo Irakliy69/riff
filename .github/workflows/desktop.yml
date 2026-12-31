@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  group: desktop-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.sha || 'default' }}
   cancel-in-progress: false
 
 env:
@@ -81,7 +81,10 @@ jobs:
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           npm test
           python -m unittest discover -s tests -p 'test_*.py'
+      - name: Compile the native tests
+        run: cargo test --workspace --locked --no-run
       - name: Test the native workspace
+        timeout-minutes: 8
         run: cargo test --workspace --locked
       - name: Build both executables
         run: cargo build --workspace --locked --release
@@ -98,6 +101,11 @@ jobs:
         run: |
           npm ci --ignore-scripts
           node_modules/.bin/playwright-core install --with-deps chromium
+          # Ubuntu restricts user namespaces for the Playwright download.
+          # Use the runner's installed Google Chrome sandbox for this test.
+          export CHROME_DEVEL_SANDBOX=/opt/google/chrome/chrome-sandbox
+          test -u "$CHROME_DEVEL_SANDBOX"
+          test -x "$CHROME_DEVEL_SANDBOX"
           npm run test:browser -- target/release/riff
       - name: Package native binaries
         run: python scripts/package.py ${{ matrix.platform }}

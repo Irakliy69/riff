@@ -38,9 +38,29 @@ fn reply(status: &str, body: &str) -> Vec<u8> {
 fn serve(replies: Vec<Vec<u8>>, delay: Duration) -> (Client, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
     let server = thread::spawn(move || {
         let answer = |reply: Vec<u8>| {
-            let (stream, _) = listener.accept().unwrap();
+            // A client whose deadline expired can stop between requests.
+            // Never wait indefinitely for that missing request in join().
+            let started = Instant::now();
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            started.elapsed() < Duration::from_secs(5),
+                            "missing request"
+                        );
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(e) => panic!("catalogue fixture accept: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut head = vec![];
             for line in BufReader::new(&stream).lines() {
                 match line.unwrap() {
@@ -317,15 +337,17 @@ fn https_only_in_production() {
 #[test]
 fn one_deadline_covers_all_requests() {
     let replies = vec![ok(json!({"id": 7, "name": "Band"})); 2];
-    let (client, server) = serve(replies, Duration::from_millis(200));
-    let client = client.capped(Duration::from_millis(300));
-    let start = Instant::now();
+    let (client, server) = serve(replies, Duration::from_millis(400));
+    let client = client.capped(Duration::from_millis(650));
     assert_eq!(
         page(&client, &Request::Detail(Kind::Artist, 7)),
         Err(Error::Timeout)
     );
-    assert!(start.elapsed() < Duration::from_millis(390));
-    server.join().unwrap();
+    // Both requests must start, but only one 400 ms reply fits in 650 ms.
+    // A fresh budget per request would reach the third endpoint instead.
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].starts_with("GET /artist/7/top?"));
 }
 
 fn dj(replies: Vec<Vec<u8>>) -> (DjCatalog, JoinHandle<Vec<String>>) {
@@ -447,8 +469,8 @@ fn superseded_discovery_stops_between_requests() {
 
 #[test]
 fn dj_calls_share_one_deadline() {
-    let (client, server) = serve(vec![ok(song(3)); 2], Duration::from_millis(200));
-    let dj = DjCatalog::with(client.capped(Duration::from_millis(300)));
+    let (client, server) = serve(vec![ok(song(3)); 2], Duration::from_millis(400));
+    let dj = DjCatalog::with(client.capped(Duration::from_millis(650)));
     assert_eq!(dj.tempo(3), Ok(None));
     assert_eq!(dj.tempo(3), Err(Error::Timeout));
     server.join().unwrap();
