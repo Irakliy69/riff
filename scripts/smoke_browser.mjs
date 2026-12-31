@@ -40,7 +40,7 @@ delete env.WAYLAND_DISPLAY;
 const config = join(env.XDG_CONFIG_HOME, "riff");
 const data = join(env.XDG_DATA_HOME, "riff");
 env.RIFF_TEST_BROWSER = process.env.CHROMIUM || chromium.executablePath();
-const xdo = (...args) => execFileSync("xdotool", args, { env, encoding: "utf8", stdio: ["ignore","pipe","ignore"] }).trim();
+const xdo = (...args) => execFileSync("xdotool", args, { env, timeout: 5000, encoding: "utf8", stdio: ["ignore","pipe","ignore"] }).trim();
 const active = () => xdo("getactivewindow", "getwindowname");
 
 async function until(description, check) {
@@ -221,10 +221,19 @@ function send(action) {
   endpoint.write("data: "+JSON.stringify(action)+"\n\n");
 }
 
+function focusedApp() {
+  const win = xdo("getactivewindow");
+  return xdo("getwindowname",win)==="Riff" && xdo("getwindowpid",win)===String(app.pid);
+}
+
 async function stop() {
-  if (!app || app.exitCode !== null) return;
+  assert.equal(app.exitCode,null,"Riff exited before shutdown");
+  assert.equal(app.signalCode,null,"Riff stopped before shutdown");
+  // Openbox may still be unmapping Chrome when the site disconnects.
+  // Wait for this instance to regain focus instead of scanning all X11
+  // windows, which can disappear partway through xdotool search.
+  await until("focus on the current Riff process before exit",focusedApp);
   const exit = once(app, "exit");
-  xdo("windowactivate","--sync",xdo("search","--onlyvisible","--pid",String(app.pid)).split("\n")[0]);
   xdo("key","Escape","Escape","alt+F4");
   const timer = setTimeout(()=>app.kill(),7000);
   const [code] = await exit;
@@ -294,7 +303,7 @@ try {
   await until("window manager",()=>xdo("get_desktop")==="0");
   const launch = async () => {
     app = spawn(process.argv[3],[],{env,stdio:["ignore","ignore","inherit"]});
-    await until("Riff",()=>active()==="Riff");
+    await until("Riff",focusedApp);
     await delay(450);
     return xdo("getactivewindow");
   };
