@@ -10,6 +10,10 @@ on:
         description: Test the extension-free browser player in an isolated profile
         type: boolean
         default: false
+      windows_login:
+        description: Check only Windows browsers, including the public Deezer login page
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +28,24 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "12.0"
 
 jobs:
+  windows-login:
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_login
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check normal sign-in windows with fresh profiles
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright-core install chromium --no-shell
+          $env:CHROMIUM = node -p "require('playwright-core').chromium.executablePath()"
+          python scripts/smoke_windows_browser.py
+
   build:
+    if: ${{ !inputs.windows_login }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
