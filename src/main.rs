@@ -5,11 +5,14 @@ mod browser;
 mod catalog;
 mod controller;
 mod desktop;
+mod dj;
+mod dj_analysis;
 mod engine;
 mod local;
 mod music;
 mod resume;
 mod settings;
+mod shortcuts;
 mod updates;
 mod views;
 
@@ -27,12 +30,16 @@ enum Message {
     Timer(i32),
     Seek(f32),
     Control(Control),
-    Media(souvlaki::MediaControlEvent),
+    Media(playwire::Event),
     Player(u64, Event),
     Ended(u64),
+    LocalChanged,
+    LocalProgress,
+    Dj(dj::Event),
     Tick,
     Memory(Option<player_memory::TreeSnapshot>),
     Update(updates::Response),
+    UpdateSource(String),
     Probe(Option<AudioReport>),
     Cover(u64, std::path::PathBuf),
     Catalog(catalog::ResultEvent),
@@ -69,7 +76,7 @@ fn main() -> Result<()> {
         }
         Some("--help" | "-h") => {
             println!(
-                "Riff {}   --tray | --player | --settings | --check-updates | --probe-flac | --version",
+                "Riff {}   --tray | --player | --settings | --check-updates | --probe-flac | --export-link | --version",
                 updates::VERSION
             );
             return Ok(());

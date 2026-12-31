@@ -110,6 +110,36 @@ fn home_maps_every_row_and_drops_media() {
 }
 
 #[test]
+fn superseded_search_stops_before_requesting_optional_rows() {
+    let (api, requests) = serve(vec![ok(json!({"data": [song(1)]}))], Duration::ZERO);
+    let partial = search(&api, "one", || false, |_| panic!("obsolete results")).unwrap();
+    assert_eq!(partial.tracks.len(), 1);
+    assert_eq!(requests.join().unwrap().len(), 1);
+    assert!(load_current(&Request::Search("old".into()), || false).is_none());
+}
+
+#[test]
+fn tracks_arrive_before_the_optional_requests_can_block() {
+    let (api, requests) = serve(vec![ok(json!({"data": [song(2)]}))], Duration::ZERO);
+    let current = std::cell::Cell::new(true);
+    let page = search(
+        &api,
+        "two",
+        || current.get(),
+        |first| {
+            assert_eq!(first.title, "two");
+            assert_eq!(first.tracks[0].id, 2);
+            assert!(first.albums.is_empty());
+            current.set(false); // The user goes straight to the first song.
+        },
+    )
+    .unwrap();
+    assert!(!current.get());
+    assert_eq!(page.tracks.len(), 1);
+    assert_eq!(requests.join().unwrap().len(), 1);
+}
+
+#[test]
 fn search_encodes_text_and_survives_missing_tiles() {
     let (page, seen) = run(
         Request::Search("  a&limit=1#/ я ".into()),
@@ -295,5 +325,131 @@ fn one_deadline_covers_all_requests() {
         Err(Error::Timeout)
     );
     assert!(start.elapsed() < Duration::from_millis(390));
+    server.join().unwrap();
+}
+
+fn dj(replies: Vec<Vec<u8>>) -> (DjCatalog, JoinHandle<Vec<String>>) {
+    let (client, server) = serve(replies, Duration::ZERO);
+    (DjCatalog::with(client), server)
+}
+
+fn found(tracks: &[Track]) -> Vec<u64> {
+    tracks.iter().map(|track| track.id).collect()
+}
+
+#[test]
+fn tempo_is_optional_and_plausible() {
+    for (bpm, expected) in [
+        (json!(128.5), Some(128.5)),
+        (json!(55), Some(55.0)),
+        (json!(210), Some(210.0)),
+        (json!(0), None),
+        (json!(54.9), None),
+        (json!(210.1), None),
+        (json!(-120), None),
+        (json!(1e300), None),
+        (json!(null), None),
+        (json!("120"), None),
+        (json!({"value": 120}), None),
+    ] {
+        let body = json!({"id": 3, "bpm": bpm, "gain": "loud"});
+        let (dj, server) = dj(vec![ok(body)]);
+        assert_eq!(dj.tempo(3), Ok(expected), "{bpm}");
+        assert_eq!(server.join().unwrap(), ["GET /track/3 HTTP/1.1"]);
+    }
+    let (dj, server) = dj(vec![ok(song(3)), ok(json!({"id": 4, "bpm": 120}))]);
+    assert_eq!(dj.tempo(3), Ok(None));
+    assert_eq!(dj.tempo(3), Err(Error::Malformed));
+    assert_eq!(dj.tempo(0), Err(Error::InvalidRequest));
+    server.join().unwrap();
+}
+
+#[test]
+fn odd_tempo_does_not_lose_the_track() {
+    let mut odd = song(1);
+    odd["bpm"] = json!("fast");
+    let body = json!({"data": [odd]}).to_string();
+    let raw = Raw::parse(body.as_bytes()).unwrap();
+    assert_eq!(wire::tracks(&raw.data, &Raw::default(), 10).len(), 1);
+}
+
+#[test]
+fn discovery_uses_two_related_artists_and_filters_tracks() {
+    let (mut closed, mut nameless) = (song(3), song(4));
+    closed["readable"] = json!(false);
+    nameless["artist"] = json!({"id": 0, "name": "?"});
+    let related = [7, 0, 8, 8, 9, 10].map(|id| json!({"id": id}));
+    let more = [2, 5, 6, 11, 12, 13].map(song);
+    let (dj, server) = dj(vec![
+        ok(json!({"data": related})),
+        ok(json!({"data": [song(1), song(2), closed, nameless, song(-5)]})),
+        ok(json!({"data": more})),
+    ]);
+    let tracks = dj.discover(7, &[1], || true);
+    assert_eq!(found(&tracks), [2, 5, 6, 11, 12]);
+    assert_eq!(
+        server.join().unwrap(),
+        [
+            "GET /artist/7/related?limit=5 HTTP/1.1",
+            "GET /artist/8/top?limit=5 HTTP/1.1",
+            "GET /artist/9/top?limit=5 HTTP/1.1",
+        ]
+    );
+}
+
+#[test]
+fn discovery_falls_back_to_the_seed_artist() {
+    let (dj, server) = dj(vec![
+        ok(json!({"data": []})),
+        ok(json!({"data": [song(1)]})),
+    ]);
+    assert_eq!(found(&dj.discover(7, &[], || true)), [1]);
+    let seen = server.join().unwrap();
+    assert_eq!(seen[1], "GET /artist/7/top?limit=5 HTTP/1.1");
+}
+
+#[test]
+fn discovery_stops_on_failure() {
+    let related = || ok(json!({"data": [{"id": 8}, {"id": 9}]}));
+    let limited = || ok(json!({"error": {"code": 4}}));
+    let top = ok(json!({"data": [song(1)]}));
+    for (replies, expected) in [
+        (vec![limited()], vec![]),
+        (vec![related(), limited()], vec![]),
+        (vec![related(), top, limited()], vec![1]),
+    ] {
+        let count = replies.len();
+        let (dj, server) = dj(replies);
+        assert_eq!(found(&dj.discover(7, &[], || true)), expected);
+        assert_eq!(server.join().unwrap().len(), count);
+    }
+    let offline = DjCatalog::with(Client::new("http://127.0.0.1:9", false, BUDGET));
+    assert!(offline.discover(7, &[], || true).is_empty());
+    assert!(offline.discover(0, &[], || true).is_empty());
+}
+
+#[test]
+fn superseded_discovery_stops_between_requests() {
+    for requests in 0..=3 {
+        let mut replies = vec![
+            ok(json!({"data": [{"id": 8}, {"id": 9}]})),
+            ok(json!({"data": [song(1)]})),
+            ok(json!({"data": [song(2)]})),
+        ];
+        replies.truncate(requests);
+        let (dj, server) = dj(replies);
+        let checks = std::cell::Cell::new(0);
+        let current = || checks.replace(checks.get() + 1) < requests;
+        assert!(dj.discover(7, &[], current).is_empty());
+        assert_eq!(server.join().unwrap().len(), requests);
+    }
+}
+
+#[test]
+fn dj_calls_share_one_deadline() {
+    let (client, server) = serve(vec![ok(song(3)); 2], Duration::from_millis(200));
+    let dj = DjCatalog::with(client.capped(Duration::from_millis(300)));
+    assert_eq!(dj.tempo(3), Ok(None));
+    assert_eq!(dj.tempo(3), Err(Error::Timeout));
     server.join().unwrap();
 }

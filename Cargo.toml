@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
 
@@ -40,18 +40,23 @@ player-releases = { path = "crates/player-releases" }
 riff-link = { path = "crates/riff-link" }
 riff-catalog = { path = "crates/riff-catalog" }
 riff-library = { path = "crates/riff-library" }
-rodio = { version = "0.23", default-features = false, features = ["playback", "flac"] }
 claxon = "0.4"
+rubato = { version = "5.2", default-features = false }
+audioadapter-buffers = "5.1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-18", "raw-window-handle-06", "system-tray", "unstable-winit-030"] }
 global-hotkey = "0.11"
 async-channel = "2"
-souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
+playwire = "2.2"
+unicode-segmentation = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Prefer the server's own output when PulseAudio or pipewire-pulse is
+# running. CPAL falls back to ALSA on machines without a server.
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
 zbus = "5.15"
 
 [target.'cfg(windows)'.dependencies]
@@ -59,9 +64,14 @@ raw-window-handle = "0.6"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 notify-rust = "=4.16.0"
+rodio = { version = "0.23", default-features = false, features = ["playback", "flac"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-usernotifications = "0.3.1"
+# Keep Rodio's decoder and mixer. CPAL 0.18 also links macOS 14.2 capture
+# functions in the playback stream destructor, even on our macOS 12 target.
+rodio = { version = "0.23", default-features = false, features = ["flac"] }
+coreaudio-rs = "0.14.2"
 
 [build-dependencies]
 slint-build = "=1.19.1"
@@ -69,6 +79,11 @@ winresource = "0.1"
 
 [profile.dev]
 debug = 0
+
+# PulseAudio's protocol reader clears a large receive window on every
+# wakeup. Keep that hot path optimized even in an otherwise debug build.
+[profile.dev.package.pulseaudio]
+opt-level = 2
 
 [profile.release]
 opt-level = "s"

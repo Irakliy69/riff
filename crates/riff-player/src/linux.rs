@@ -179,9 +179,12 @@ fn decide(web: &WebView, decision: &PolicyDecision, kind: PolicyDecisionType) ->
 
 fn set_theme(bar: &gtk::HeaderBar, theme: Theme) {
     let style = bar.style_context();
+    style.remove_class("covers");
+    style.remove_class("spotify");
     match theme {
-        Theme::Graphite => style.remove_class("covers"),
+        Theme::Graphite => {}
         Theme::Covers => style.add_class("covers"),
+        Theme::Spotify => style.add_class("spotify"),
     }
 }
 
@@ -206,6 +209,9 @@ fn toolbar(web: &WebView) -> (gtk::HeaderBar, gtk::Button) {
         #riff-bar button.audio { color: #d3aaff; font-size: 12px; font-weight: 700; }
         #riff-bar.covers button.audio { color: #ff8296; }
         #riff-bar.covers button:hover { background: #414145; }
+        #riff-bar.spotify { background: #080808; }
+        #riff-bar.spotify button.audio { color: #43df80; }
+        #riff-bar.spotify button:hover { background: #282828; }
     ") { eprintln!("Riff toolbar: {e}"); }
     if let Some(screen) = gdk::Screen::default() {
         gtk::StyleContext::add_provider_for_screen(
@@ -363,22 +369,31 @@ fn control(web: &WebView, action: Control) {
     }
 }
 
-fn sample(web: &WebView, script: &str, callback: impl FnOnce(Playback) + 'static) {
+fn sample(
+    web: &WebView,
+    generation: &Rc<Cell<u64>>,
+    script: &str,
+    callback: impl FnOnce(Option<Playback>) + 'static,
+) {
     let weak = web.downgrade();
+    let generation = generation.clone();
+    let id = generation.get();
     web.evaluate_javascript(script, None, None, gio::Cancellable::NONE, move |result| {
-        let mut info = result
+        let value = result
             .ok()
             .and_then(|v| v.to_json(0))
-            .and_then(|s| parse_snapshot(&s))
-            .unwrap_or_default();
-        if let Some(web) = weak.upgrade() {
-            if !web.uri().is_some_and(|uri| is_player_url(&uri)) {
-                info = Playback::default();
-            } else if !info.blocked && info.state == Transport::Unknown && web.is_playing_audio() {
+            .and_then(|s| parse_snapshot(&s));
+        if let (Some(web), Some(mut info)) = (weak.upgrade(), value)
+            && generation.get() == id
+            && web.uri().is_some_and(|uri| is_player_url(&uri))
+        {
+            if !info.blocked && info.state == Transport::Unknown && web.is_playing_audio() {
                 info.state = Transport::Playing;
             }
+            callback(Some(info));
+        } else {
+            callback(None);
         }
-        callback(info);
     });
 }
 
@@ -396,6 +411,10 @@ fn wire_loop(
     let view = web.clone();
     let header = bar.clone();
     let s = state.clone();
+    let document = Rc::new(Cell::new(0u64));
+    let epoch = document.clone();
+    web.connect_load_changed(move |_, _| epoch.set(epoch.get().wrapping_add(1)));
+    let generation = document.clone();
     glib::MainContext::default().spawn_local(async move {
         while let Ok(command) = rx.recv().await {
             let update_bridge = matches!(command, Command::Quality(_) | Command::Theme(_));
@@ -418,7 +437,10 @@ fn wire_loop(
                         settings.set_enable_webgl(!on);
                     }
                 }
-                Command::Control(action) => control(&view, action),
+                Command::Control(action) => {
+                    s.borrow_mut().on_control(action);
+                    control(&view, action);
+                }
                 Command::Track(id) => {
                     if let Some(url) = s.borrow_mut().select(id) {
                         view.load_uri(&url);
@@ -431,6 +453,7 @@ fn wire_loop(
                 Command::Quality(rule) => {
                     s.borrow_mut().rule = rule;
                 }
+                Command::Audio(options) => s.borrow_mut().audio = options,
                 Command::Theme(theme) => {
                     s.borrow_mut().theme = theme;
                     set_theme(&header, theme);
@@ -440,9 +463,18 @@ fn wire_loop(
                         let s2 = s.clone();
                         sample(
                             &view,
-                            &snapshot_script(true, true, s.borrow().rule, s.borrow().theme),
+                            &generation,
+                            &snapshot_script(
+                                true,
+                                true,
+                                s.borrow().rule,
+                                s.borrow().theme,
+                                s.borrow().audio,
+                            ),
                             move |info| {
-                                if s2.borrow().hidden && info.state == Transport::Paused {
+                                if s2.borrow().hidden
+                                    && info.is_some_and(|p| p.state == Transport::Paused)
+                                {
                                     emit(Event::Hibernating);
                                     gtk::main_quit();
                                 }
@@ -480,15 +512,12 @@ fn wire_loop(
             if let Some(script) = script {
                 let state = state.clone();
                 let badge = badge.clone();
-                sample(&web, &script, move |info| {
+                sample(&web, &document, &script, move |info| {
                     state.borrow_mut().pending = false;
-                    if info.blocked
-                        || state.borrow().selection.is_some_and(|(id, _)| {
-                            info.track_id == Some(id) && info.state == Transport::Playing
-                        })
-                    {
-                        state.borrow_mut().selection = None;
-                    }
+                    let Some(info) = info else {
+                        return;
+                    };
+                    state.borrow_mut().observed(&info);
                     let text = if info.format == riff_protocol::Format::Unknown {
                         "Звук"
                     } else {

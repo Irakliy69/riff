@@ -15,11 +15,19 @@ pub fn player_script(rule: QualityRule, theme: Theme) -> String {
             include_str!("../../riff-player/src/quality.js"),
         )
         .replace(
-            "/* THEME_STYLES */",
-            include_str!("../../riff-player/src/themes.css"),
+            "/* QUALITY_SELECTOR */",
+            include_str!("../../riff-player/src/quality-selector.js"),
         )
         .replace(
-            "/* INITIAL_THEME */",
+            "/* TRANSITION */",
+            include_str!("../../riff-player/src/transition.js"),
+        )
+        .replace(
+            r#""/* THEME_STYLES */""#,
+            &serde_json::to_string(include_str!("../../riff-player/src/themes.css")).unwrap(),
+        )
+        .replace(
+            r#""/* INITIAL_THEME */""#,
             &serde_json::to_string(&theme).unwrap(),
         )
         .replace(
@@ -64,8 +72,11 @@ impl Geometry {
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
+    #[serde(alias = "deezer")]
     Graphite,
+    #[serde(alias = "apple")]
     Covers,
+    Spotify,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -77,6 +88,8 @@ pub struct Launch {
     pub resume: Option<String>,
     #[serde(default)]
     pub quality: QualityRule,
+    #[serde(default)]
+    pub audio: AudioOptions,
     #[serde(default)]
     pub theme: Theme,
 }
@@ -110,6 +123,70 @@ pub enum QualityRule {
     Strict,
     Known,
     Observe,
+}
+
+/// A selection in the service's Audio menu. Only Format identifies a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamQuality {
+    #[default]
+    Service,
+    Standard,
+    High,
+    Flac,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ChoiceStatus {
+    #[default]
+    Idle,
+    Pending,
+    Matched,
+    Unavailable,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AudioOptions {
+    pub quality: StreamQuality,
+    /// Only Riff-selected Deezer ids, never the contents of the library.
+    pub current: u64,
+    pub next: u64,
+    /// Keep a normal album in its native Deezer context when possible.
+    pub album: u64,
+    /// Check that the numbered row still has the expected title after sorting.
+    pub title_key: Option<u32>,
+    pub fade_ms: u16,
+    pub intro_ms: u16,
+    pub start_volume: Option<u8>,
+}
+
+impl AudioOptions {
+    /// Same 31-based checksum over UTF-16 as the web player. This only
+    /// rejects mismatches. Selecting a song always requires its Deezer ID.
+    pub fn title_key(title: &str) -> Option<u32> {
+        let title = title.trim();
+        (!title.is_empty()).then(|| {
+            title.encode_utf16().fold(0u32, |acc, unit| {
+                acc.wrapping_mul(31).wrapping_add(u32::from(unit))
+            })
+        })
+    }
+
+    pub fn selection_url(self, id: u64) -> Option<String> {
+        const SAFE: std::ops::RangeInclusive<u64> = 1..=9_007_199_254_740_991;
+        if !SAFE.contains(&id) {
+            return None;
+        }
+        let target = if self.current == id && SAFE.contains(&self.album) {
+            format!("album/{}", self.album)
+        } else {
+            format!("track/{id}")
+        };
+        Some(format!("https://www.deezer.com/en/{target}"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -199,6 +276,9 @@ pub struct Playback {
     pub favorite: Option<bool>,
     pub seekable: bool,
     pub format: Format,
+    pub preferred: StreamQuality,
+    pub quality_status: ChoiceStatus,
+    pub handoff_from: Option<u64>,
     pub blocked: bool,
 }
 
@@ -262,6 +342,7 @@ pub enum Command {
     Hibernate,
     Economy(bool),
     Quality(QualityRule),
+    Audio(AudioOptions),
     Theme(Theme),
     Track(u64),
     Login,

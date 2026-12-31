@@ -12,18 +12,34 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "packaging"
 LICENSE = ROOT / "ui/fonts/OFL.txt"
 RELEASE = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["workspace"]["package"]["version"]
+MACOS_MINIMUM = os.environ.get("MACOSX_DEPLOYMENT_TARGET", "12.0")
 PROGRAMS = ("riff", "riff-player")
 FILES = ("amd64.deb", "x86_64.tar.gz", "x64_Setup.exe", "arm64.dmg", "x64.dmg")
 
 
 def run(*args, **kwargs):
     subprocess.run([str(x) for x in args], check=True, **kwargs)
+
+
+def disk_image(operation, *args):
+    """Spotlight can briefly hold a new image or its mount busy."""
+    for delay in (0, 1, 2):
+        if delay:
+            time.sleep(delay)
+        result = subprocess.run(["hdiutil", operation, *args], env={**os.environ, "LC_ALL": "C"},
+                                stderr=subprocess.PIPE, text=True, timeout=120)
+        if result.returncode == 0:
+            return
+        if "busy" not in result.stderr.lower():
+            break
+    raise RuntimeError(f"hdiutil {operation}: {result.stderr.strip()}")
 
 
 def copy(source, destination, mode=0o644):
@@ -36,13 +52,24 @@ def binaries(bindir, extension=""):
     return [bindir / (name + extension) for name in PROGRAMS]
 
 
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def glibc_version(paths):
+    versions = []
+    for path in paths:
+        symbols = subprocess.check_output(["objdump", "-T", path], text=True)
+        versions += [tuple(map(int, x.split("."))) for x in re.findall(r"GLIBC_(\d+(?:\.\d+)+)", symbols)]
+    if not versions:
+        raise SystemExit("Could not determine linked GLIBC version")
+    return ".".join(map(str, max(versions)))
+
+
 def linux(bindir, output, stage):
     # Use the actual linked glibc requirement, including local non-CI builds.
-    versions = []
-    for path in binaries(bindir):
-        syms = subprocess.check_output(["objdump", "-T", path], text=True)
-        versions += [tuple(map(int, x.split("."))) for x in re.findall(r"GLIBC_(\d+(?:\.\d+)+)", syms)]
-    libc = ".".join(map(str, max(versions)))
+    libc = glibc_version(binaries(bindir))
     source = ASSETS / "linux"
     for path in binaries(bindir):
         copy(path, stage / "usr/lib/riff" / path.name, 0o755)
@@ -132,7 +159,7 @@ def mac_bundle(bindir, stage, arch, lipo="lipo"):
         "CFBundleVersion": RELEASE,
         "CFBundleShortVersionString": RELEASE,
         "NSHighResolutionCapable": True,
-        "LSMinimumSystemVersion": "12.0",
+        "LSMinimumSystemVersion": MACOS_MINIMUM,
         "LSApplicationCategoryType": "public.app-category.music",
         "CFBundleDevelopmentRegion": "ru",
         "NSHumanReadableCopyright": "Riff contributors",
@@ -144,6 +171,8 @@ def mac_bundle(bindir, stage, arch, lipo="lipo"):
 def cross_mac(bindir, output, stage, arch):
     """Local cross-build on Linux. Official CI instead builds on macOS."""
     app = mac_bundle(bindir, stage, arch, os.environ.get("LLVM_LIPO", "llvm-lipo"))
+    check_mac_linkage(app / "Contents/MacOS", os.environ.get("LLVM_OTOOL", "llvm-otool"),
+                      os.environ.get("LLVM_NM", "llvm-nm"))
     empty_config = stage.parent / "empty.toml"
     empty_config.write_text("", encoding="utf-8")
     run("rcodesign", "sign", "--config-file", empty_config, "--timestamp-url", "none", app)
@@ -158,22 +187,43 @@ def cross_mac(bindir, output, stage, arch):
             raise SystemExit(f"Missing ad-hoc signature on {binary.name}")
         if binary.name == "riff":
             for name in ("Info.plist", "_CodeSignature/CodeResources"):
-                digest = hashlib.sha256((app / "Contents" / name).read_bytes()).hexdigest()
+                digest = sha256(app / "Contents" / name)
                 if digest not in info:
                     raise SystemExit(f"Missing bundle seal for {name}")
-    (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
-    raw = stage.parent / "volume.iso"
-    image = output / f"Riff_{RELEASE}_{arch}.dmg"
-    run("genisoimage", "-quiet", "-V", "Riff", "-D", "-R", "-hfs",
-        "-hfs-volid", "Riff", "-no-pad", "-o", raw, stage)
-    run("dmg", raw, image)
-    unpacked = stage.parent / "check.iso"
-    run("dmg2img", "-s", "-i", image, "-o", unpacked)
-    for relative in ("Info.plist", "MacOS/riff", "MacOS/riff-player", "_CodeSignature/CodeResources"):
-        data = subprocess.check_output(["isoinfo", "-R", "-i", unpacked, "-x", "/Riff.app/Contents/" + relative])
-        if data != (app / "Contents" / relative).read_bytes():
-            raise SystemExit(f"DMG verification failed for {relative}")
-    return [image]
+    image = stage.parent / f"Riff_{RELEASE}_{arch}.dmg"
+    # Write a real HFS+ volume with the same UDZO format as the native build.
+    run("dmgr", "create", "-o", image, "-V", "Riff", "--format", "UDZO", "--fs", "hfs+",
+        "--applications-link", "--owner", "0:80", "--window-size", "540,290", "--icon-size", "96",
+        "--position", "Riff.app=135,124", "--position", "Applications=405,124", app)
+    run("dmgr", "verify", image)
+    unpacked = stage.parent / "check"
+    run("dmgr", "extract", image, unpacked)
+    check_extracted_bundle(app, unpacked)
+    return [Path(shutil.move(image, output / image.name))]
+
+
+def check_extracted_bundle(app, unpacked):
+    if os.readlink(unpacked / "Applications") != "/Applications":
+        raise SystemExit("Incorrect Applications link in DMG")
+    for source in app.rglob("*"):
+        if source.is_file():
+            path = unpacked / source.relative_to(app.parent)
+            if path.is_symlink() or not path.is_file() or sha256(source) != sha256(path):
+                raise SystemExit(f"DMG verification failed for {source.name}")
+            if (source.stat().st_mode ^ path.stat().st_mode) & 0o111:
+                raise SystemExit(f"DMG changed executable permissions for {source.name}")
+
+
+def check_mac_linkage(programs, otool="otool", nm="nm"):
+    main, helper = binaries(programs)
+    for binary, frameworks in [(main, ("CoreAudio", "AudioToolbox", "MediaPlayer")), (helper, ("WebKit",))]:
+        linked = subprocess.check_output([otool, "-L", binary], text=True)
+        for framework in frameworks:
+            if f"/{framework}.framework/" not in linked:
+                raise SystemExit(f"Missing {framework} in {binary}")
+        imports = subprocess.check_output([nm, "-u", binary], text=True)
+        if "ProcessTap" in imports or "CATapDescription" in imports:
+            raise SystemExit(f"Unexpected macOS 14.2 capture dependencies in {binary}")
 
 
 def macos(bindir, output, stage, arch):
@@ -187,8 +237,8 @@ def macos(bindir, output, stage, arch):
     run("codesign", "--verify", "--deep", "--strict", app)
     (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
     image = output / f"Riff_{RELEASE}_{arch}.dmg"
-    run("hdiutil", "create", "-ov", "-format", "UDZO", "-fs", "HFS+", "-volname", "Riff",
-        "-srcfolder", stage, image)
+    disk_image("create", "-ov", "-format", "UDZO", "-fs", "HFS+", "-volname", "Riff",
+               "-srcfolder", stage, image)
     run("hdiutil", "verify", image)
     profile = os.getenv("MACOS_NOTARY_PROFILE")
     if identity != "-" and profile:
@@ -206,8 +256,7 @@ def checksums(output):
     for path in files:
         if path.is_symlink() or not path.is_file() or path.stat().st_size < 100_000:
             raise SystemExit(f"Invalid release asset {path.name}")
-        with path.open("rb") as f:
-            lines.append(f'{hashlib.file_digest(f, "sha256").hexdigest()}  {path.name}\n')
+        lines.append(f"{sha256(path)}  {path.name}\n")
     (output / "SHA256SUMS").write_text("".join(lines), encoding="utf-8", newline="\n")
 
 

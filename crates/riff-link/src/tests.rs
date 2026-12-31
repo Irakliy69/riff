@@ -395,6 +395,7 @@ fn delivers_within_100_ms() {
         rig.event();
     }));
     rig.stop.store(true, Ordering::Release);
+    assert_eq!(close_code(&mut client), CloseCode::Normal);
     rig.finish().unwrap();
 }
 
@@ -425,8 +426,9 @@ fn idle_connections_do_not_block_others() {
     // Four more than the limit: this one is served once the first ones expire.
     assert_eq!(status(&rig.get("/riff/connect")), "200");
     assert_eq!(idle[0].read(&mut [0; 16]).unwrap(), 0);
-    rig.connect();
+    let mut client = rig.connect();
     rig.stop.store(true, Ordering::Release);
+    assert_eq!(close_code(&mut client), CloseCode::Normal);
     rig.finish().unwrap();
 }
 
@@ -503,6 +505,15 @@ fn stops_on_request_before_and_after_connecting() {
     rig.stop.store(true, Ordering::Release);
     rig.finish().unwrap();
     assert!(started.elapsed() < Duration::from_secs(2));
+
+    // And even if the peer drops its socket right after stop is requested.
+    for _ in 0..20 {
+        let rig = Rig::start();
+        let client = rig.connect();
+        rig.stop.store(true, Ordering::Release);
+        drop(client);
+        rig.finish().unwrap();
+    }
 }
 
 #[test]

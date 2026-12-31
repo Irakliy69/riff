@@ -1,21 +1,21 @@
-/* Riff Link is an authentication utility, using the same graphite theme as the player. */
+/* Riff Link is an authentication utility, using the same accent as the desktop player. */
 :root{color-scheme:dark;--base:#101012;--panel:#1a1a1e;--ink:#fafafa;--muted:#bfbfc7;--edge:#38383f;--accent:#ca96ff;--action:#892be8;--hover:#952ef3;--press:#7023bf;--font:system-ui,-apple-system,"Segoe UI",sans-serif}
 *{box-sizing:border-box}
 html,body{overflow-x:clip;margin:0}
-body{min-height:100svh;background:var(--base);color:var(--ink);font:16px/1.55 var(--font);display:grid;place-items:center;padding:32px 20px}
-main{width:min(100%,510px);margin-block:5vh}
-.brand{font-size:28px;line-height:1;font-weight:800;letter-spacing:-.04em;margin-bottom:58px}
+body{min-height:100svh;background:var(--base);color:var(--ink);font:15px/1.48 var(--font);display:grid;place-items:center;padding:32px 20px}
+main{width:min(100%,452px);margin-block:2vh}
+.brand{font-size:23px;line-height:1;font-weight:800;letter-spacing:-.04em;margin-bottom:32px}
 .brand span{color:var(--accent);font-weight:550}
-h1{font-size:clamp(29px,4vw,36px);line-height:1.16;letter-spacing:-.035em;margin:0 0 16px}
-p{margin:0 0 26px;color:var(--muted)}
-ol{padding-left:23px;margin:12px 0 32px}
-li{padding-left:8px;margin:0 0 19px}
+h1{font-size:clamp(23px,4vw,28px);line-height:1.16;letter-spacing:-.035em;margin:0 0 16px}
+p{margin:0 0 17px;color:var(--muted)}
+ol{padding-left:23px;margin:12px 0 22px}
+li{padding-left:8px;margin:0 0 14px}
 li::marker{font-weight:650;color:var(--accent)}
 code{background:var(--panel);padding:3px 6px;border-radius:4px;overflow-wrap:anywhere;user-select:all}
-button{color:var(--ink);border:0;border-radius:10px;background:var(--action);padding:13px 22px;min-height:48px;cursor:pointer;font:600 16px/1.4 var(--font);transition:background-color .15s ease-out}
+button{color:var(--ink);border:0;border-radius:10px;background:var(--action);padding:11px 20px;min-height:42px;cursor:pointer;font:600 15px/1.4 var(--font);transition:background-color .15s ease-out}
 button:hover{background:var(--hover)}
 button:focus-visible{outline:2px solid var(--ink);outline-offset:4px}
 button:active{transition:none;background:var(--press)}
 button:disabled{background:var(--edge);cursor:default}
-.foot{border-top:1px solid var(--edge);margin-top:32px;padding-top:20px;font-size:14px}
+.foot{border-top:1px solid var(--edge);margin-top:24px;padding-top:15px;font-size:13px}
 @media (prefers-reduced-motion:reduce){button{transition:none}}

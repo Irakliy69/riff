@@ -10,6 +10,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 pub enum ResultEvent {
+    Tracks(u64, Box<Page>),
     Page(u64, Box<Result<Page, riff_catalog::Error>>),
     Image(Picture),
 }
@@ -25,6 +26,7 @@ struct Job {
     revision: u64,
     slot: Slot,
     address: String,
+    local: Option<std::path::PathBuf>,
 }
 
 pub struct Picture {
@@ -70,6 +72,8 @@ pub struct Catalog {
 impl Catalog {
     pub fn new(tx: &Sender) -> Result<Self> {
         let (pages, receiver) = async_channel::bounded::<(u64, Request)>(1);
+        let revision = Arc::new(AtomicU64::new(0));
+        let current = revision.clone();
         let send = tx.clone();
         std::thread::Builder::new()
             .name("catalog".into())
@@ -83,7 +87,16 @@ impl Catalog {
                     let result = if let Some((_, _, page)) = hit {
                         Ok(page.clone())
                     } else {
-                        let result = riff_catalog::load(&request);
+                        let Some(result) = riff_catalog::load_progressive(
+                            &request,
+                            || current.load(Ordering::Relaxed) == id,
+                            |page| {
+                                let event = ResultEvent::Tracks(id, Box::new(page.clone()));
+                                let _ = send.send_blocking(Message::Catalog(event));
+                            },
+                        ) else {
+                            continue;
+                        };
                         if let Ok(ref page) = result
                             && !matches!(request, Request::Profile(_))
                         {
@@ -103,7 +116,6 @@ impl Catalog {
                 }
             })?;
         let (images, jobs) = async_channel::bounded::<Job>(40);
-        let revision = Arc::new(AtomicU64::new(0));
         for n in 0..3 {
             let work = jobs.clone();
             let send = tx.clone();
@@ -115,7 +127,11 @@ impl Catalog {
                         if current.load(Ordering::Relaxed) != job.revision {
                             continue;
                         }
-                        let Ok(path) = artwork::cached(&job.address) else {
+                        let source = match job.local {
+                            Some(path) => artwork::local_cover(&path),
+                            None => artwork::cached(&job.address),
+                        };
+                        let Ok(path) = source else {
                             continue;
                         };
                         if current.load(Ordering::Relaxed) != job.revision {
@@ -181,6 +197,16 @@ impl Catalog {
             revision: self.revision.load(Ordering::Relaxed),
             slot,
             address: source.to_string(),
+            local: None,
+        });
+    }
+
+    pub fn local_picture(&self, index: usize, key: String, path: &std::path::Path) {
+        let _ = self.images.force_send(Job {
+            revision: self.revision.load(Ordering::Relaxed),
+            slot: Slot::Row(index),
+            address: key,
+            local: Some(path.into()),
         });
     }
 }

@@ -245,6 +245,10 @@ impl Http {
     /// Advances every connection. While `open`, returns the first valid WebSocket client
     /// with any bytes that followed its request; otherwise such clients get 409.
     pub fn poll(&mut self, open: bool) -> Option<(TcpStream, Vec<u8>)> {
+        if let Some(client) = self.advance(0, open) {
+            return Some(client);
+        }
+        let existing = self.connections.len();
         while self.connections.len() < MAX_CONNECTIONS {
             // Accept errors are transient (aborted client, descriptor limit): retry next time.
             let Ok((stream, _)) = self.listener.accept() else {
@@ -262,7 +266,10 @@ impl Http {
                 replying: false,
             });
         }
-        let mut index = 0;
+        self.advance(existing, open)
+    }
+
+    fn advance(&mut self, mut index: usize, open: bool) -> Option<(TcpStream, Vec<u8>)> {
         while index < self.connections.len() {
             match self.connections[index].step(&self.gate, &self.assets, open) {
                 Step::Wait => index += 1,

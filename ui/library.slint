@@ -1,11 +1,12 @@
 import { Palette, ScrollView } from "std-widgets.slint";
-import { Action, Label, Caption, Tap, Heading, Colors, Wordmark } from "controls.slint";
+import { Action, Label, Caption, Tap, Heading, Colors, Wordmark, DialogAction, FocusLayer, Segment } from "controls.slint";
 import { Cover, PlayerStrip } from "player.slint";
 import { Panel, Dialog, AccountSheet, Preferences, Notice } from "main.slint";
 
 export struct Song {
     title: string, artist: string, album: string, length: string, key: string, image: image,
-    liked: bool, available: bool, explicit: bool, local: bool,
+    liked: bool, available: bool, has-artist: bool, has-album: bool, explicit: bool, local: bool,
+    suggested: bool,
 }
 export struct ReleaseCard { title: string, subtitle: string, art: image, artist: bool }
 
@@ -17,16 +18,16 @@ component Input inherits Rectangle {
     callback changed-value(string);
     out property <bool> active: edit.has-focus;
     public function activate() { edit.focus(); edit.select-all(); }
-    height: 44px;
+    height: 40px;
     background: edit.has-focus ? Colors.hover : Colors.raised;
-    border-radius: root.search ? 22px : Colors.radius;
+    border-radius: root.search && !Colors.apple ? self.height / 2 : Colors.radius;
     border-color: edit.has-focus ? Colors.accent : Colors.transparent;
     border-width: 1.5px;
     forward-focus: edit;
-    property <length> offset: root.search ? 46px : 14px;
+    property <length> offset: root.search ? (Colors.apple ? 33px : 42px) : 14px;
     if root.search: Action {
-        x: 2px; height: 40px; width: 40px; quiet: true; round: true;
-        label: "Искать"; glyph: @image-url("assets/search.svg");
+        x: 2px; height: parent.height - 4px; width: self.height; quiet: true; round: true; icon-size: Colors.apple ? 16px : 19px; ink: Colors.muted;
+        tab-stop: false; label: "Искать"; glyph: @image-url("assets/search.svg");
         clicked => { if root.value != "" {root.submit(root.value);} else { edit.focus(); } }
     }
     if edit.text == "" && edit.preedit-text == "" : Caption {
@@ -34,16 +35,24 @@ component Input inherits Rectangle {
         text: root.placeholder;
     }
     edit := TextInput {
+        enabled: !root.search || !FocusLayer.modal;
         x: root.offset; width: parent.width - root.offset - 40px; height: parent.height - 4px;
-        font-size: 15px; color: Colors.ink; single-line: true; vertical-alignment: center;
+        font-size: Colors.apple ? 14px : 15px; color: Colors.ink; single-line: true; vertical-alignment: center;
         accessible-label: root.placeholder;
-        selection-background-color: Colors.fill; selection-foreground-color: Colors.white;
+        selection-background-color: Colors.fill; selection-foreground-color: Colors.on-fill;
         accepted => {root.submit(self.text);}
         edited => {root.changed-value(self.text);}
     }
-    if edit.text != "" : Action { x: parent.width - 39px; width: 36px; height: 36px;
+    if edit.text != "" : Action { in-dialog: !root.search; x: parent.width - 39px; width: 36px; height: 36px;
         quiet: true; round: true; label: "Очистить"; glyph: @image-url("assets/close.svg");
         icon-size: 15px; clicked => { edit.text = ""; edit.focus(); root.changed-value(""); } }
+}
+
+component CategoryButton inherits Action {
+    width: 105px; height: 38px; quiet: true;
+    ink: self.selected ? Colors.ink : Colors.muted;
+    size: 16px; thick: self.selected;
+    accessible-checkable: true; accessible-checked: self.selected;
 }
 
 component SongRow inherits Rectangle {
@@ -51,19 +60,24 @@ component SongRow inherits Rectangle {
     in property <bool> current;
     in property <bool> playing;
     in property <int> number;
+    in property <bool> queue;
+    in property <bool> last;
+    callback move(string);
+    private property <length> buttons: queue ? 204px : 136px;
+    private property <bool> show-album: root.width >= (queue ? 713px : 644px);
     callback play;
     callback like;
-    callback menu;
-    height: 60px;
+    callback menu(length,length);
+    height: 58px;
     border-radius: Colors.radius;
     background: hit.down ? Colors.hover : hit.hovered || like.hovered || more.hovered ? Colors.raised
         : root.current ? Colors.selected : Colors.transparent;
     hit := Tap {
-        label: root.song.title + " — " + root.song.artist;
-        width: parent.width - 154px; height: parent.height; x: 0px;
+        label: (root.song.suggested ? "Рекомендация · " : "") + root.song.title + " — " + root.song.artist;
+        width: parent.width - root.buttons; height: parent.height; x: 0px;
         border-width: self.focused ? 1px : 0px; border-radius: Colors.radius; border-color: Colors.accent;
         clicked => {root.play();}
-        context => {root.menu();}
+        context(mx,my) => {root.menu(mx,my);}
     }
     if !hit.hovered && !root.current : Caption {
         x: 2px; width: 37px; text: root.number; font-size: 13px;
@@ -74,33 +88,47 @@ component SongRow inherits Rectangle {
         source: root.current && root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg");
         colorize: root.current ? Colors.accent : Colors.ink;
     }
-    Cover { x: 43px; width: 44px; height: 44px; art: root.song.image; }
+    Cover { x: 41px; width: min(44px,root.height - 12px); height: self.width; art: root.song.image; }
     Rectangle {
-        x: 101px; width: parent.width * 0.47 - 110px; height: 48px;
+        x: root.height < 55px ? 91px : 97px; width: (root.show-album ? parent.width * 0.49 : parent.width - root.buttons) - self.x - 8px; height: 46px;
         Label { y: 2px; width: parent.width; height: 24px; text: root.song.title;
-            color: root.current ? Colors.accent : Colors.ink; font-size: 15px; font-weight: 580; }
-        Caption { x: root.song.explicit ? 21px : 0px; y: 26px; width: parent.width - self.x;
+            color: !root.song.available ? Colors.quiet : root.current ? Colors.accent : Colors.ink; font-size: 14px; font-weight: 580; }
+        if root.song.suggested : Image {
+            x: root.song.explicit ? 21px : 0px; y: 26px; width: 15px; height: 15px;
+            source: @image-url("assets/spark.svg"); colorize: Colors.accent;
+        }
+        Caption { x: (root.song.explicit ? 21px : 0px) + (root.song.suggested ? 19px : 0px); y: 24px; width: parent.width - self.x;
             height: 20px; font-size: 13px; text: root.song.artist; }
         if root.song.explicit: Rectangle {
-            x: 0px; y: 29px; width: 15px; height: 14px; background: Colors.muted; border-radius: 3px;
+            x: 0px; y: 27px; width: 15px; height: 14px; background: Colors.muted; border-radius: 3px;
             Label { text: "E"; font-size: 10px; font-weight: 750; color: Colors.surface; }
         }
     }
-    Caption {
-        x: parent.width * 0.47 + 10px; width: parent.width - self.x - 164px;
+    if root.show-album: Caption {
+        x: parent.width * 0.49 + 10px; width: max(0px,parent.width - self.x - root.buttons - 8px);
         text: root.song.album; font-size: 14px;
     }
+    if root.queue : Action {
+        x: parent.width - 204px; width: 34px; height: 36px; quiet: true; icon-size: 17px;
+        glyph: @image-url("assets/move-up.svg"); label: "Поднять трек"; ink: Colors.muted;
+        enabled: root.number > 1; clicked => {root.move("queue-up");}
+    }
+    if root.queue : Action {
+        x: parent.width - 170px; width: 34px; height: 36px; quiet: true; icon-size: 17px;
+        glyph: @image-url("assets/move-down.svg"); label: "Опустить трек"; ink: Colors.muted;
+        enabled: !root.last; clicked => {root.move("queue-down");}
+    }
     like := Action {
-        x: parent.width - 153px; width: 42px; quiet: true;
+        x: parent.width - 136px; width: 36px; height: 36px; quiet: true;
         glyph: root.song.liked ? @image-url("assets/liked.svg") : @image-url("assets/heart.svg");
         icon-size: 18px; ink: root.song.liked ? Colors.signal : Colors.quiet;
         label: root.song.liked ? "Убрать из любимых" : "Добавить в любимые";
         clicked => {root.like();}
     }
-    Caption { x: parent.width - 112px; width: 65px; horizontal-alignment: center;
+    Caption { x: parent.width - 100px; width: 60px; horizontal-alignment: center;
         text: root.song.length; font-size: 13px; }
-    more := Action { x: parent.width - 45px; width: 42px; quiet: true; label: "Действия с треком";
-        glyph: @image-url("assets/more.svg"); clicked => {root.menu();} }
+    more := Action { x: parent.width - 40px; width: 36px; height: 36px; quiet: true; label: "Действия с треком";
+        glyph: @image-url("assets/more.svg"); clicked => {root.menu(-1px, root.height/2);} }
 }
 
 component Feature inherits Rectangle {
@@ -113,60 +141,70 @@ component Feature inherits Rectangle {
     in property <bool> can-play;
     in property <bool> liked;
     callback action(string);
-    height: Colors.covers ? 258px : 228px;
-    border-radius: Colors.covers ? 19px : 14px;
+    height: Colors.apple ? 190px : Colors.spotify ? 218px : 220px;
+    border-radius: Colors.spotify ? 8px : 14px;
     clip: true;
-    background: @linear-gradient(112deg, Colors.raised, root.tint);
-    Rectangle { width: parent.width; height: parent.height;
-        background: @linear-gradient(90deg, Colors.dark-glass, Colors.transparent 87%); }
-    property <length> inset: root.width < 735px ? 22px : 30px;
-    property <length> area: root.width - root.height - root.inset - 26px;
+    background: Colors.apple ? Colors.base : @linear-gradient(112deg, root.tint, Colors.surface);
+    if !Colors.apple : Rectangle {
+        background: Colors.spotify ? @linear-gradient(0deg,#101010bc,#10101000) : @linear-gradient(90deg, #12121ac9, #14141c08);
+    }
+    private property <bool> dense: root.height < 184px;
+    private property <length> inset: Colors.apple ? 0px : root.dense ? 16px : 20px;
+    private property <length> art-side: root.height - 2*root.inset;
+    private property <length> gap: root.dense ? 18px : 24px;
+    private property <length> text-start: Colors.deezer ? root.inset : root.inset + root.art-side + root.gap;
+    private property <length> area: root.width - root.art-side - 2*root.inset - root.gap;
+    private property <length> button-y: root.height - (root.dense ? 48px : 62px);
+    Cover { x: Colors.deezer ? parent.width - self.width - root.inset : root.inset; width: root.art-side;
+        height: self.width; art: root.cover; accent: true; }
     HorizontalLayout {
-        x: root.inset; y: 20px; height: 22px; alignment: start; spacing: 8px;
-        Image { width: 18px; source: @image-url("assets/audio.svg"); colorize: Colors.accent; }
-        Label { text: root.label; font-weight: 600; font-size: 14px; color: Colors.accent; }
+        x: root.text-start; y: Colors.apple ? 5px : root.dense ? 11px : 16px; height: 20px; alignment: start; spacing: 7px;
+        Image { width: 16px; source: @image-url("assets/audio.svg"); colorize: Colors.apple ? Colors.accent : Colors.ink; }
+        Label { text: root.label; font-weight: 620; font-size: 13px; color: Colors.apple ? Colors.accent : Colors.ink; }
     }
     Heading {
-        x: root.inset; y: 46px; height: root.height - 154px; width: root.area;
-        font-size: root.title.character-count > 23 ? 28px : root.area < 430px ? 34px : Colors.covers ? 45px : 40px;
+        x: root.text-start; y: Colors.apple ? 26px : root.dense ? 31px : 39px;
+        height: root.button-y - (root.dense ? 27px : 36px) - self.y; width: root.area;
+        font-size: root.dense ? (root.title.character-count > 22 ? 20px : 25px) :
+            root.title.character-count > 30 ? 24px : root.title.character-count > 22 ? 27px :
+            root.area < 480px ? 30px : Colors.apple ? 32px : Colors.spotify ? 44px : 40px;
         letter-spacing: -0.8px; text: root.title; wrap: word-wrap; overflow: elide;
     }
-    Caption { x: root.inset; y: parent.height - 106px; width: root.area; height: 26px;
-        text: root.subtitle; font-size: 16px; }
+    Caption { x: root.text-start; y: root.button-y - (root.dense ? 27px : 36px); width: root.area; height: 22px;
+        text: root.subtitle; font-size: 15px; color: Colors.apple ? Colors.muted : #e4e3ed; }
     Action {
-        x: root.inset; y: parent.height - 66px; width: 149px; height: 44px;
-        primary: true; round: true; enabled: root.can-play;
-        text: "Слушать"; glyph: @image-url("assets/play.svg"); icon-size: 17px;
+        x: root.text-start; y: root.button-y; width: Colors.spotify ? self.height : 124px; height: root.dense ? 37px : 42px;
+        primary: true; round: !Colors.apple; enabled: root.can-play;
+        text: Colors.spotify ? "" : "Слушать"; label: "Слушать"; glyph: @image-url("assets/play.svg"); icon-size: 17px;
         clicked => {root.action("hero");}
     }
     if root.cycle : Action {
-        x: root.inset + 161px; y: parent.height - 66px;
-        glass: true; round: true; width: 44px;
+        x: root.text-start + (Colors.spotify ? 50px : 132px); y: root.button-y;
+        quiet: true; round: true; width: self.height; height: root.dense ? 37px : 42px;
         label: root.liked ? "Убрать из любимых" : "Добавить в любимые";
         glyph: root.liked ? @image-url("assets/liked.svg") : @image-url("assets/heart.svg");
-        ink: root.liked ? Colors.accent : Colors.white; clicked => {root.action("hero-like");}
+        ink: root.liked ? Colors.accent : Colors.ink; clicked => {root.action("hero-like");}
     }
     if root.cycle : Action {
-        x: root.area - 64px; y: parent.height - 66px; width: 44px; quiet: true; round: true;
+        x: root.text-start + root.area - 80px; y: root.button-y; width: 38px; height: 38px; quiet: true; round: true;
         label: "Назад в чарте"; glyph: @image-url("assets/left.svg"); clicked => {root.action("hero-back");}
     }
     if root.cycle : Action {
-        x: root.area - 18px; y: parent.height - 66px; width: 44px; quiet: true; round: true;
+        x: root.text-start + root.area - 38px; y: root.button-y; width: 38px; height: 38px; quiet: true; round: true;
         label: "Дальше в чарте"; glyph: @image-url("assets/right.svg"); clicked => {root.action("hero-forward");}
     }
-    Cover { x: parent.width - self.width - 20px; y: 18px; width: parent.height - 36px;
-        height: self.width; art: root.cover; accent: true; }
 }
 
 export component Studio inherits Window {
-    init => { Palette.color-scheme = ColorScheme.dark; }
+    init => { Palette.color-scheme = Colors.apple ? ColorScheme.light : ColorScheme.dark; }
+    changed theme => { Palette.color-scheme = Colors.apple ? ColorScheme.light : ColorScheme.dark; }
     title: "Riff";
     icon: @image-url("assets/riff.svg");
     preferred-width: 1220px; preferred-height: 794px;
-    min-width: 928px; min-height: 620px;
+    min-width: 800px; min-height: 514px;
     default-font-family: Colors.family;
     background: Colors.base;
-    in-out property <bool> covers <=> Colors.covers;
+    in-out property <int> theme <=> Colors.theme;
     in-out property <bool> reduced-motion <=> Colors.reduced-motion;
     in property <int> nav;
     in property <string> heading;
@@ -175,6 +213,7 @@ export component Studio inherits Window {
     in property <string> empty-text;
     in property <string> empty-action;
     in property <string> status;
+    in property <string> status-action;
     in property <string> account;
     in property <bool> connected;
     in property <bool> busy;
@@ -184,6 +223,9 @@ export component Studio inherits Window {
     in property <[ReleaseCard]> cards;
     in property <[string]> lists;
     in property <int> card-mode;
+    in property <bool> has-albums;
+    in property <bool> has-playlists;
+    in property <bool> has-artists;
     in property <int> active-list: -1;
     in property <int> page-offset;
     in property <int> total-rows;
@@ -202,8 +244,16 @@ export component Studio inherits Window {
     in property <string> track-format;
     in property <image> track-art;
     in property <bool> playing;
+    in property <bool> pending;
     in property <bool> favorite;
     in property <bool> shuffle;
+    in property <bool> smart;
+    in property <bool> recommended;
+    in property <string> following;
+    in property <bool> dj;
+    in property <bool> dj-busy;
+    in property <string> dj-info;
+    in property <string> dj-progress;
     in property <int> repeat-mode;
     in property <float> progress;
     in property <float> duration-seconds;
@@ -213,119 +263,225 @@ export component Studio inherits Window {
     in property <bool> seekable;
     in property <bool> local;
     in property <bool> queued;
+    in property <int> queue-cursor: -1;
+    in property <int> queue-size;
     in property <bool> can-scan;
     in-out property <string> query;
+    in-out property <bool> global-search;
+    in property <string> page-query;
     in-out property <int> menu-row: -1;
+    private property <length> menu-x;
+    private property <length> menu-y;
     in-out property <int> modal;
-    in-out property <string> list-name;
-    in-out property <string> list-error;
+    in-out property <string> form-value;
+    in-out property <string> form-error;
     callback action(string);
     callback item(string, int);
     callback search(string);
     callback typing(string);
     callback playlist(string,int);
+    callback repository(string);
     callback position(float);
     callback loudness(float);
-    private property <length> side: root.width < 1050px ? 188px : 216px;
-    private property <length> pad: root.width < 1050px ? 20px : 30px;
+    private property <bool> compact: root.height < 655px;
+    private property <length> side: clamp(root.width * 0.19,184px, Colors.apple ? 212px : Colors.spotify ? 226px : 218px);
+    private property <length> pad: clamp(root.width * 0.025,20px,32px);
     private property <length> area: root.width - root.side - 2 * root.pad;
-    out property <int> columns: max(3, min(root.covers ? 6 : 8, floor((root.area + 18px) / (root.covers ? 204px : 167px))));
-    private property <length> tile-side: (root.area - 18px * (root.columns - 1)) / root.columns;
-    private property <length> feature-height: !root.has-feature ? 0px : root.covers ? 258px : 228px;
-    private property <length> shelf-top: root.has-feature ? root.feature-height + 22px : root.nav == 1 ? 76px : 0px;
-    private property <length> list-top: root.cards.length > 0 ? root.shelf-top + root.tile-side + 139px :
-        root.has-feature ? root.feature-height + 24px : root.nav == 0 ? 0px : 80px;
-    private property <length> list-y: root.list-top + (root.section == "" ? 0px : 49px);
+    private property <length> toolbar-y: Colors.apple ? strip.height : 0px;
+    private property <length> toolbar-height: Colors.apple ? (root.compact ? 50px : 58px) : root.compact ? 61px : 72px;
+    private property <length> content-start: root.toolbar-y + root.toolbar-height;
+    private property <length> content-height: root.height - strip.height - root.toolbar-height;
+    private property <length> nav-start: Colors.apple ? (root.compact ? 102px : 117px) : root.compact ? 59px : 73px;
+    private property <length> nav-step: root.compact ? 36px : 43px;
+    private property <length> playlist-start: root.nav-start + (Colors.spotify ? 4 : 5) * root.nav-step + (root.compact ? 12px : 18px);
+    private property <length> gap: root.compact ? 12px : root.area < 750px ? 14px : 18px;
+    out property <int> columns: root.compact ? clamp(ceil((root.area + root.gap) / 152px),4,8) :
+        max(3, min(Colors.apple ? 7 : 8, floor((root.area + root.gap) / (Colors.apple ? 181px : 160px))));
+    private property <length> tile-side: (root.area - root.gap * (root.columns - 1)) / root.columns;
+    private property <length> feature-height: !root.has-feature ? 0px : clamp(root.content-height * 0.32,138px,Colors.apple ? 182px : 212px);
+    private property <length> shelf-top: root.has-feature ? root.feature-height + (root.compact ? 8px : 20px) : root.nav != 0 ? 72px : 0px;
+    private property <length> tile-step: root.tile-side + (root.compact ? 61px : 74px);
+    private property <length> shelf-height: root.nav == 1 ?
+        (root.compact ? 46px : 54px) + ceil(root.cards.length / root.columns) * root.tile-step :
+        root.tile-side + (root.compact ? 114px : 132px);
+    private property <bool> modes: root.nav == 4 && (root.rows.length > 0 || root.dj-busy || root.dj);
+    private property <length> row-step: root.compact ? 54px : 60px;
+    private property <bool> show-tabs: root.total-cards > 0 || (root.nav == 1 && root.total-rows > 0);
+    private property <length> list-top: root.show-tabs ? root.shelf-top + root.shelf-height :
+        root.has-feature ? root.feature-height + 20px : root.nav == 0 ? 0px : root.modes ? (root.compact ? 111px : 125px) : root.compact ? 64px : 76px;
+    private property <bool> show-section: root.section != "" && root.nav != 1 && root.rows.length > 0;
+    private property <length> list-y: root.list-top + (!root.show-section ? 0px : root.compact ? 38px : 44px);
+    private property <bool> paged: root.rows.length > 0 && root.total-rows > root.rows.length;
     out property <bool> search-active: query-box.active;
-    out property <bool> overlay-open: root.modal > 0 || Panel.page == 0 || Dialog.opened;
+    out property <bool> overlay-open: root.modal > 0 || Panel.account-open || Dialog.opened;
+    out property <bool> neutral-focus: keyboard-target.has-focus;
+    private property <bool> settings-open: Panel.page > 0;
+    changed settings-open => { if !root.settings-open { root.reset-focus(); } }
     out property <float> scroll-value: -page.content-y / 1px;
-    keyboard-target := FocusScope { width: 0px; height: 0px; }
-    public function scroll-top() { page.content-y = 0px; }
+    changed overlay-open => {
+        FocusLayer.modal = root.overlay-open;
+        if root.overlay-open { root.query = root.settings-open ? "" : root.page-query; }
+    }
+    // Keep an explicit destination for focus when a row or a whole page is
+    // removed. Invisible scopes must never be reached via Tab.
+    keyboard-target := FocusScope {
+        enabled: !root.overlay-open; width: 0px; height: 0px;
+        focus-on-tab-navigation: false; focus-on-click: false;
+    }
+    public function reset-focus() {
+        if !root.overlay-open && !root.search-active { keyboard-target.focus(); }
+    }
+    public function scroll-top() { page.content-y = 0px; root.reset-focus(); }
     public function restore-scroll(value:float) {
         page.content-y = -min(max(0px,page.content-height - page.height),max(0px,value * 1px));
     }
     public function scroll-rows() { root.restore-scroll(max(0px,root.list-top - 8px) / 1px); }
+    public function reveal-row(row: int) {
+        if row >= 0 {
+            if root.list-y + row * root.row-step + page.content-y < 0px {
+                root.restore-scroll(max(0px, root.list-y + row * root.row-step - 8px) / 1px);
+            } else if root.list-y + (row + 1) * root.row-step + page.content-y > page.height {
+                root.restore-scroll((root.list-y + (row + 1) * root.row-step - page.height + 8px) / 1px);
+            }
+        }
+    }
     public function focus-search() { query-box.activate(); }
     public function leave-search() { if query-box.active {keyboard-target.focus();} }
-    public function dismiss() { root.modal = 0; root.menu-row = -1; root.list-error = ""; }
+    public function dismiss() { root.modal = 0; root.menu-row = -1; root.form-error = ""; }
+    public function edit-repository() {
+        root.leave-search(); root.form-value = Panel.update-source;
+        root.form-error = ""; root.modal = 5;
+    }
+    function submit-form() {
+        if root.modal == 5 { root.repository(root.form-value); }
+        else if root.modal == 3 { root.playlist(root.form-value,root.menu-row); }
+        else if root.modal == 4 { root.action("delete"); root.dismiss(); }
+    }
     function new-list(row:int) {
-        root.menu-row = row; root.list-name = ""; root.list-error = ""; root.modal = 3;
+        root.menu-row = row; root.form-value = ""; root.form-error = ""; root.modal = 3;
     }
 
     Rectangle {
-        x: 0px; y: 0px; width: root.side; height: root.height - strip.height;
+        x: 0px; y: 0px; width: root.side; height: root.height - (Colors.apple ? 0px : strip.height);
         background: Colors.surface;
-        Wordmark { x: 24px; y: 20px; }
+        if Colors.apple : Rectangle { x: parent.width - 1px; width: 1px; height: parent.height; background: Colors.edge; }
+        if Colors.spotify : Rectangle {
+            x: 8px; y: root.nav-start - 5px; width: root.side - 15px; height: parent.height - self.y - 6px;
+            background: Colors.base; border-radius: 9px;
+        }
+        Wordmark { x: 21px; y: root.compact ? 9px : 15px; }
         for item[i] in [
             {index: 0, name:"Главная", glyph:@image-url("assets/home.svg"), command:"home"},
             {index: 2, name:"Любимые треки", glyph:@image-url("assets/heart.svg"), command:"favorites"},
             {index: 3, name:"История", glyph:@image-url("assets/clock.svg"), command:"history"},
-            {index: 6, name:"Мои FLAC", glyph:@image-url("assets/folder.svg"), command:"files"},
+            {index: 6, name:root.dj-busy ? "Подбор…" : "DJ-микс", glyph:@image-url("assets/disc.svg"), command:"open-dj"},
             {index: 4, name:"Очередь", glyph:@image-url("assets/queue.svg"), command:"queue"}
         ] : Action {
-            x: 12px; y: 82px + i * 47px; height: 42px; width: parent.width - 24px;
+            visible: !Colors.spotify || i != 0;
+            x: Colors.spotify ? 13px : 11px; y: root.nav-start + (i - (Colors.spotify ? 1 : 0)) * root.nav-step;
+            height: root.nav-step - 4px; width: parent.width - 2 * self.x;
             text: item.name; glyph: item.glyph; icon-size: 19px; quiet: true;
-            align-left: true; selected: Panel.page < 0 && root.nav == item.index; ink: self.selected ? Colors.accent : Colors.muted; size: 14px;
+            align-left: true; selected: Panel.page < 0 && (root.nav == 4 && (root.dj || root.dj-busy) ? item.index == 6 : root.nav == item.index);
+            ink: self.selected || (item.index == 6 && root.dj) ? Colors.accent : Colors.muted;
+            size: root.side < 194px ? 13px : 14px;
             clicked => { root.action(item.command); }
+            if item.index == 4 && root.queue-size > 0 : Caption {
+                x: parent.width - 43px; width: 32px; font-size: 12px; text: root.queue-size; horizontal-alignment: right;
+            }
         }
-        Rectangle { y: 328px; width: parent.width - 48px; height: 1px; background: Colors.edge; }
-        Label { x: 25px; y: 341px; height: 42px; width: parent.width - 77px; text: "Плейлисты"; font-weight: 650; }
-        Action { x: parent.width - 53px; width: 39px; y: 341px; height: 42px; glyph: @image-url("assets/add.svg");
+        Rectangle { y: root.playlist-start - 9px; width: parent.width - 48px; height: 1px; background: Colors.edge; }
+        Label { x: 25px; y: root.playlist-start; height: 42px; width: parent.width - 77px; text: "Плейлисты"; font-weight: 650; }
+        Action { x: parent.width - 53px; width: 39px; y: root.playlist-start; height: 42px; glyph: @image-url("assets/add.svg");
             label: "Создать плейлист"; quiet: true; clicked => {root.new-list(-1);} }
         ScrollView {
-            x: 12px; y: 386px; width: parent.width - 24px; height: max(56px,parent.height - 454px);
+            x: 12px; y: root.playlist-start + 42px; width: parent.width - 24px; height: max(40px,parent.height - self.y - 58px);
             content-height: max(self.height,root.lists.length * 40px + 48px);
             horizontal-scrollbar-policy: always-off;
             for name[i] in root.lists : Tap {
                 x: 0px; y: i * 40px; width: root.side - 31px; height: 38px; label: name;
-                background: self.hovered ? Colors.hover : root.active-list == i ? Colors.raised : Colors.transparent;
+                private property <bool> selected: !root.settings-open && root.active-list == i;
+                background: self.hovered ? Colors.hover : self.selected ? Colors.raised : Colors.transparent;
                 border-radius: Colors.radius; border-color: Colors.accent; border-width: self.focused ? 1px : 0px;
                 Image { x: 14px; width: 17px; height: 17px; colorize: Colors.muted; source: @image-url("assets/playlist.svg"); }
                 Label { x: 41px; width: parent.width - 47px; text: name; font-size: 14px;
-                    color: root.active-list == i ? Colors.ink : Colors.muted; }
+                    color: parent.selected ? Colors.ink : Colors.muted; }
                 clicked => {root.item("list",i);}
             }
             Action { x: 0px; y: root.lists.length * 40px; width: root.side - 30px; text: "Из Deezer";
-                glyph: @image-url("assets/library.svg"); icon-size: 17px; size: 14px; selected: root.nav == 8;
+                glyph: @image-url("assets/library.svg"); icon-size: 17px; size: 14px; selected: !root.settings-open && root.nav == 8;
                 align-left: true; quiet: true; clicked => {root.action("profile-lists");} }
         }
         Action {
-            x: 12px; y: parent.height - 57px; width: parent.width - 24px; quiet: true; align-left: true;
+            x: 12px; y: parent.height - 51px; height: 40px; width: parent.width - 24px; quiet: true; align-left: true;
             selected: Panel.page > 0; glyph: @image-url("assets/gear.svg"); icon-size: 19px;
             size: 14px; text: "Настройки"; clicked => {root.action("settings");}
         }
     }
 
     Rectangle {
-        x: root.side; y: 0px; width: root.width - root.side; height: 80px;
-        Action { x: root.pad - 9px; width: 38px; quiet: true; round: true; label: "Назад";
+        x: root.side; y: root.toolbar-y; width: root.width - root.side; height: root.toolbar-height;
+        background: Colors.spotify ? Colors.surface : Colors.base;
+        Action { x: root.pad - 9px; width: 36px; height: 36px; quiet: true; round: true; label: "Назад";
             glyph: @image-url("assets/left.svg"); enabled: root.can-back || Panel.page > 0; clicked => {root.action(Panel.page > 0 ? "back" : "back-page");} }
-        Action { x: root.pad + 33px; width: 38px; quiet: true; round: true; label: "Вперёд";
-            glyph: @image-url("assets/right.svg"); enabled: root.can-forward; clicked => {root.action("forward-page");} }
-        query-box := Input {
-            x: root.pad + 92px; width: min(460px, root.area - 371px); search: true;
-            placeholder: "Трек, альбом или исполнитель";
-            value <=> root.query;
-            submit(q) => {if !q.is-empty {root.leave-search(); root.search(q);}}
-            changed-value(q) => {root.typing(q);}
+        Action { x: root.pad + 29px; width: 36px; height: 36px; quiet: true; round: true; label: "Вперёд";
+            glyph: @image-url("assets/right.svg"); enabled: root.can-forward && Panel.page < 0; clicked => {root.action("forward-page");} }
+        if Colors.spotify : Action {
+            x: query-box.x - root.side - 50px; width: 42px; height: 42px; round: true; selected: Panel.page < 0 && root.nav == 0;
+            glyph: @image-url("assets/home.svg"); label: "Главная"; clicked => {root.action("home");}
         }
-        Action { x: parent.width - root.pad - 228px; width: 44px; quiet: true; round: true;
-            glyph: @image-url("assets/appearance.svg"); label: "Оформление"; clicked => {root.action("appearance");} }
-        Action { x: parent.width - root.pad - 176px; width: 44px; quiet: true; round: true;
-            glyph: @image-url("assets/lossless.svg"); ink: Colors.accent; label: "Звук и FLAC"; clicked => {root.action("sound");} }
-        Action { x: parent.width - root.pad - 121px; width: 121px; round: true; glyph: @image-url("assets/profile.svg");
-            text: root.account; icon-size: 17px; size: 14px; glass: true; clicked => {root.action("account");} }
+        if Colors.apple : Label {
+            x: root.pad + 82px; height: 32px; width: parent.width - self.x - 267px;
+            text: Panel.page > 0 ? "Настройки" : root.nav == 0 ? "Главная" : root.nav == 1 ? "Поиск" : root.nav == 7 ? "Каталог" : "Медиатека";
+            font-weight: 630; font-size: 14px; color: Colors.muted;
+        }
+    }
+    query-box := Input {
+        x: Colors.apple ? 14px : Colors.spotify ? root.side + root.pad + max(115px,(root.area - self.width - 95px)/2)
+            : root.side + root.pad + 82px;
+        y: Colors.apple ? root.compact ? 53px : 65px : (root.toolbar-height - self.height)/2;
+        width: Colors.apple ? root.side - 28px : Colors.spotify ? min(475px,root.area - 353px) : min(452px, root.area - 320px);
+        height: Colors.apple ? 36px : Colors.spotify && !root.compact ? 44px : 38px; search: true;
+        placeholder: !root.settings-open && !root.global-search && root.nav == 5 ? (Colors.apple ? "В плейлисте" : "Поиск в плейлисте") :
+            Colors.apple || self.width < 286px ? "Поиск" : "Трек, альбом или исполнитель";
+        value <=> root.query;
+        submit(q) => {
+            if !q.is-empty {
+                if Panel.page > 0 { root.global-search = true; Panel.page = -1; }
+                root.leave-search();
+                root.search(q);
+            }
+        }
+        changed-value(q) => {
+            if Panel.page > 0 { root.global-search = true; Panel.page = -1; }
+            root.typing(q);
+        }
+    }
+    Rectangle {
+        x: root.width - root.pad - 221px; y: root.toolbar-y; width: 221px; height: root.toolbar-height;
+        Action { x: 8px; width: 38px; height: 38px; quiet: true; round: true;
+            icon-size: 19px; glyph: @image-url("assets/appearance.svg"); label: "Оформление"; clicked => {root.action("appearance");} }
+        Action { x: 54px; width: 44px; height: 38px; quiet: true; round: true;
+            private property <bool> show-codec: root.track-format != "" && root.track-format.character-count <= 4 && strip.width < 1190px;
+            private property <image> empty-icon;
+            glyph: self.show-codec ? self.empty-icon : @image-url("assets/lossless.svg");
+            text: self.show-codec ? root.track-format : ""; size: 12px; thick: true;
+            ink: Colors.accent; label: "Звук · " + Panel.format; clicked => {root.action("sound");} }
+        Action { x: 106px; width: 115px; height: 37px; round: !Colors.apple; glyph: @image-url("assets/profile.svg");
+            text: root.account; icon-size: 17px; size: 14px; clicked => {root.action("account");} }
     }
 
     if Panel.page > 0 : Preferences {
-        x: root.side; y: 80px; width: root.width - root.side; height: root.height - strip.height - 80px;
+        x: root.side; y: root.content-start; width: root.width - root.side; height: root.content-height;
+        pad: root.pad; dj: root.dj; connected: root.connected;
     }
     page := ScrollView {
         visible: Panel.page <= 0;
-        x: root.side; y: 80px; width: root.width - root.side; height: root.height - strip.height - 80px;
+        x: root.side; y: root.content-start; width: root.width - root.side; height: root.content-height;
         horizontal-scrollbar-policy: always-off;
         content-width: self.width;
-        content-height: max(self.height,root.list-y + root.rows.length * 61px + (root.total-rows > root.rows.length ? 98px : 35px));
+        content-height: max(self.height,root.list-y + root.rows.length * root.row-step +
+            (root.paged ? 87px : root.rows.length == 0 && root.cards.length == 0 && !root.busy ?
+                self.height < 420px ? 184px : 216px : 22px));
         Rectangle {
             x: root.pad; y: 0px; width: root.area; height: page.content-height;
             if root.has-feature : Feature {
@@ -336,46 +492,108 @@ export component Studio inherits Window {
                 cycle: root.nav == 0; can-play: root.rows.length > 0;
                 action(cmd) => {root.action(cmd);}
             }
-            if !root.has-feature && root.nav != 0 : Rectangle {
-                x: 0px; y: 5px; width: parent.width; height: 62px;
-                Heading { x: 0px; y: 0px; height: 36px; width: parent.width - 255px; text: root.heading; }
-                Caption { x: 0px; y: 39px; height: 23px; width: parent.width - 205px; text: root.subtitle; }
-                if root.rows.length > 0 && root.nav != 6 : Action {
-                    x: parent.width - (root.nav == 5 || root.nav == 4 ? 198px : 145px); y: 5px; width: 145px;
-                    primary: true; round: true; text: "Слушать"; glyph: @image-url("assets/play.svg"); icon-size: 16px;
-                    clicked => {root.item("play",0);}
+            if !root.has-feature && root.nav != 0 && !root.busy : Rectangle {
+                x: 0px; y: root.compact ? 1px : 6px; width: parent.width; height: root.compact ? 54px : 60px;
+                private property <bool> current: root.nav == 4 && root.queue-cursor >= 0;
+                private property <bool> active: root.nav == 4 && root.dj;
+                private property <bool> trash: root.nav == 5 || (root.nav == 4 && root.rows.length > 0 && !root.dj);
+                private property <length> right-gap: root.nav == 5 ? 94px : self.trash ? 48px : 0px;
+                private property <length> header-space: root.rows.length == 0 ? self.right-gap :
+                    self.right-gap + 145px + (self.current ? 48px : 0px);
+                Heading { x: 0px; y: 0px; height: root.compact ? 31px : 35px; width: parent.width - parent.header-space;
+                    font-size: root.compact ? 25px : 29px; text: parent.active ? "DJ-микс" : root.heading; }
+                Caption { x: 0px; y: root.compact ? 32px : 37px; height: 20px; font-size: 13px;
+                    width: parent.width - parent.header-space;
+                    text: parent.active ? root.subtitle + "  ·  " + root.dj-info :
+                        root.nav == 4 && root.following != "" ? root.subtitle + "  ·  Далее — " + root.following : root.subtitle; }
+                if root.queue-cursor >= 0 && root.nav == 4 : Action {
+                    x: parent.width - parent.right-gap - 178px; width: 40px; height: 40px; quiet: true;
+                    glyph: @image-url("assets/audio.svg"); label: "К текущему треку";
+                    ink: Colors.accent; clicked => {root.action("current-row");}
                 }
-                if root.nav == 6 : Action {
-                    x: parent.width - 184px; y: 5px; width: 184px; text: "Добавить FLAC"; glyph: @image-url("assets/add.svg");
-                    primary: true; enabled: root.can-scan; clicked => {root.action("pick-files");}
+                if root.rows.length > 0 : Action {
+                    x: parent.width - parent.right-gap - 130px; width: 130px; height: 40px; size: 14px;
+                    primary: true; round: !Colors.apple;
+                    text: root.pending && root.nav == 4 ? "Отменить" : parent.current && root.playing ? "Пауза" : "Слушать";
+                    glyph: root.pending && root.nav == 4 ? @image-url("assets/close.svg") :
+                        parent.current && root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg");
+                    icon-size: 16px;
+                    clicked => { root.leave-search(); if root.nav == 4 {root.action("play");} else {root.item("play",0);} }
                 }
-                if root.nav == 5 || (root.nav == 4 && root.rows.length > 0) : Action {
-                    x: parent.width - 44px; y: 5px; width:44px; quiet:true; glyph:@image-url("assets/trash.svg");
+                if root.nav == 5 : Action {
+                    x: parent.width - 85px; width: 40px; height: 40px; quiet: true;
+                    label: "Добавить треки с компьютера"; glyph: @image-url("assets/folder.svg");
+                    enabled: root.can-scan; clicked => {root.action("pick-files");}
+                }
+                if root.nav == 5 || (root.nav == 4 && root.rows.length > 0 && !root.dj) : Action {
+                    x: parent.width - 40px; width:40px; height: 40px; quiet:true; glyph:@image-url("assets/trash.svg");
                     label: root.nav == 5 ? "Удалить плейлист" : "Очистить очередь";
-                    clicked => {root.modal=4;}
+                    clicked => {FocusLayer.modal = true; root.modal=4;}
+                }
+            }
+            if root.modes : Rectangle {
+                x: 0px; y: root.compact ? 60px : 72px; height: 39px; width: parent.width;
+                if !root.dj : Segment {
+                    x: 0px; height: 39px; width: min(358px, parent.width - 154px);
+                    choices: ["По порядку", "Случайно", "Умно"];
+                    active: root.smart ? 2 : root.shuffle ? 1 : 0;
+                    select(i) => {root.leave-search(); root.action(i == 2 ? "smart" : i == 1 ? "random" : "order");}
+                }
+                if root.dj : Action {
+                    x: 0px; height: parent.height; width: 156px; round: !Colors.apple;
+                    text: "Другой микс"; glyph: @image-url("assets/reload.svg"); icon-size: 16px;
+                    size: 14px; enabled: !root.dj-busy; clicked => {root.action("dj-again");}
+                }
+                Action {
+                    x: root.dj ? 166px : min(358px,parent.width - 154px) + 10px;
+                    width: root.dj ? 183px : 132px; height: parent.height; round: !Colors.apple;
+                    text: root.dj-busy ? root.dj-progress : root.dj ? "Вернуть очередь" : "DJ-микс";
+                    label: root.dj-busy ? "Отменить подбор" : self.text; size: 14px; selected: root.dj;
+                    ink: Colors.accent; glyph: root.dj-busy ? @image-url("assets/close.svg") :
+                        root.dj ? @image-url("assets/back.svg") : @image-url("assets/disc.svg");
+                    icon-size: 18px; clicked => {root.action("dj");}
+                }
+                if !root.dj && root.area > 664px : Action {
+                    x: parent.width - 144px; width: 144px; height: parent.height;
+                    text: Panel.crossfade == 0 ? "Без пауз" : "Переход · " + Panel.crossfade + " с";
+                    label: "Переходы"; size: 13px; icon-size: 16px;
+                    glyph: @image-url("assets/settings.svg"); quiet: true; ink: Colors.muted;
+                    clicked => {root.action("sound");}
                 }
             }
 
-            if root.cards.length > 0 : Rectangle {
-                x: 0px; y: root.shelf-top; width: parent.width; height: root.tile-side + 116px;
+            if root.show-tabs : Rectangle {
+                x: 0px; y: root.shelf-top; width: parent.width; height: root.shelf-height;
                 HorizontalLayout {
-                    x: -9px; y: 0px; height: 44px; width: parent.width - 110px; alignment: start; spacing: 5px;
-                    for name[i] in ["Альбомы","Плейлисты","Артисты"] : Action {
-                        width: i == 1 ? 126px : 114px; height: 42px; quiet: true; text: name; selected: root.card-mode == i;
-                        ink: self.selected ? Colors.ink : Colors.muted;
-                        size: self.selected ? 19px : 16px; thick: self.selected;
-                        clicked => {root.item("section",i);}
+                    x: 0px; y: 0px; height: 40px; width: parent.width - (root.nav == 1 ? 0px : 96px); alignment: start; spacing: 5px;
+                    if root.nav == 1 && root.total-rows > 0 : CategoryButton {
+                        width: 82px; height: 38px; quiet: true; text: "Треки"; selected: root.card-mode == -1;
+                        clicked => { if !self.selected { root.item("tracks",0); } }
+                    }
+                    if root.has-albums : CategoryButton {
+                        text: "Альбомы"; selected: root.card-mode == 0;
+                        clicked => {root.item("section",0);}
+                    }
+                    if root.has-playlists : CategoryButton {
+                        text: "Плейлисты"; selected: root.card-mode == 1; width: 120px;
+                        clicked => {root.item("section",1);}
+                    }
+                    if root.has-artists : CategoryButton {
+                        text: "Артисты"; selected: root.card-mode == 2;
+                        clicked => {root.item("section",2);}
                     }
                 }
-                Action { x: parent.width - 85px; y: 0px; width: 39px; quiet: true; round: true;
+                if root.nav != 1 : Action { x: parent.width - 85px; y: 0px; width: 39px; quiet: true; round: true;
                     glyph: @image-url("assets/left.svg"); label:"Предыдущие"; enabled: root.card-offset > 0;
                     clicked => {root.item("shelf",-root.columns);} }
-                Action { x: parent.width - 39px; y: 0px; width: 39px; quiet: true; round:true;
+                if root.nav != 1 : Action { x: parent.width - 39px; y: 0px; width: 39px; quiet: true; round:true;
                     glyph: @image-url("assets/right.svg"); label:"Следующие"; enabled: root.card-offset + root.columns < root.total-cards;
                     clicked => {root.item("shelf",root.columns);} }
                 for card[i] in root.cards : Tap {
-                    visible: i < root.columns;
-                    x: i * (root.tile-side + 18px); y: 57px; width: root.tile-side; height: self.width + 54px;
+                    visible: root.nav == 1 || i < root.columns;
+                    x: mod(i, root.columns) * (root.tile-side + root.gap);
+                    y: (root.compact ? 44px : 54px) + floor(i / root.columns) * root.tile-step;
+                    width: root.tile-side; height: self.width + (root.compact ? 45px : 54px);
                     border-color: Colors.accent; border-width: self.focused ? 2px : 0px; border-radius: Colors.radius;
                     label: card.title; clicked => {root.item("card",i);}
                     Cover { x: 0px; y: 0px; width: parent.width; height: self.width;
@@ -385,30 +603,43 @@ export component Studio inherits Window {
                         border-radius: 21px; background: Colors.dark-glass;
                         Image { width: 18px; height: 18px; colorize: Colors.white; source:@image-url("assets/right.svg"); }
                     }
-                    Label { x: 0px; y: parent.width + 8px; width: parent.width; height: 22px; font-weight: 600;
+                    Label { x: 0px; y: parent.width + (root.compact ? 4px : 8px); width: parent.width; height: 22px; font-weight: 600;
+                        font-size: root.compact ? 14px : 15px;
                         text: card.title; horizontal-alignment: card.artist ? center : left; }
-                    Caption { x: 0px; y: parent.width + 31px; width: parent.width; height: 20px; font-size: 13px;
+                    Caption { x: 0px; y: parent.width + (root.compact ? 23px : 31px); width: parent.width; height: 20px; font-size: 13px;
                         text: card.subtitle; horizontal-alignment: card.artist ? center : left; }
                 }
             }
-            if root.section != "" : Label {
+            if root.show-section : Label {
                 y: root.list-top; height: 32px; width: parent.width;
                 text: root.section; font-size: 22px; font-weight: 680; letter-spacing: -0.35px;
             }
             for row[i] in root.rows : SongRow {
-                x: -6px; y: root.list-y + i * 61px;
-                width: parent.width + 12px;
-                song: row; current: row.key == root.current-key; playing: root.playing;
+                x: 0px; y: root.list-y + i * root.row-step;
+                width: parent.width; height: root.row-step - 2px;
+                song: row;
+                current: root.nav == 4 ? root.page-offset + i == root.queue-cursor : row.key == root.current-key;
+                playing: root.playing; queue: root.nav == 4;
+                last: root.page-offset + i + 1 == root.total-rows;
                 number: root.page-offset + i + 1;
+                move(cmd) => {root.item(cmd,i);}
                 play => {
+                    root.leave-search();
                     if self.current {root.action("play");}
                     else {root.item("play",i);}
                 }
                 like => { root.item("favorite",i); }
-                menu => { root.leave-search(); root.menu-row = i; root.modal = 1; }
+                menu(mx,my) => {
+                    root.leave-search();
+                    root.menu-row = i;
+                    root.menu-x = mx < 0px ? -1px : root.side + root.pad + mx;
+                    root.menu-y = root.content-start + self.y + my + page.content-y;
+                    FocusLayer.modal = true;
+                    root.modal = 1;
+                }
             }
-            if root.total-rows > root.rows.length : HorizontalLayout {
-                y: root.list-y + root.rows.length * 61px + 18px; height: 44px;
+            if root.paged : HorizontalLayout {
+                y: root.list-y + root.rows.length * root.row-step + 15px; height: 44px;
                 spacing: 12px; alignment: center;
                 Action { width: 44px; enabled: root.page-offset > 0; label:"Назад"; glyph:@image-url("assets/left.svg"); clicked => {root.item("rows",-1);} }
                 Caption { text: (root.page-offset + 1) + " – " + (root.page-offset + root.rows.length) + " из " + root.total-rows; }
@@ -416,39 +647,55 @@ export component Studio inherits Window {
                     glyph:@image-url("assets/right.svg"); clicked => {root.item("rows",1);} }
             }
             if root.rows.length == 0 && root.cards.length == 0 && !root.busy : Rectangle {
-                x: 0px; y: 110px; width: parent.width; height: 220px;
+                x: 0px; y: max(root.list-y + 8px,(page.height + root.list-y - self.height)/2); width: parent.width;
+                height: page.height < 420px ? 168px : 200px;
                 Image { y: 0px; width: 52px; height: 52px; colorize: Colors.accent;
-                    source: root.nav == 6 ? @image-url("assets/folder.svg") : root.nav == 2 ? @image-url("assets/heart.svg") : @image-url("assets/brand.svg"); }
-                Label { width: min(470px,parent.width); y: 72px; height: 55px; text: root.empty-text; font-size: 17px;
+                    source: root.nav == 2 ? @image-url("assets/heart.svg") : @image-url("assets/brand.svg"); }
+                Label { width: min(470px,parent.width); y: page.height < 420px ? 59px : 72px; height: 55px; text: root.empty-text; font-size: 17px;
                     horizontal-alignment: center; wrap: word-wrap; }
-                if root.empty-action != "" : Action { width: 210px; y: 152px; text: root.empty-action; primary: true;
+                if root.empty-action != "" : Action { width: 210px; y: parent.height - 44px; text: root.empty-action; primary: true;
                     clicked => {root.action("empty");} }
             }
             if root.busy : Rectangle {
-                x: 0px; y: 65px; width: parent.width; height: 156px;
+                x: 0px; y: max(0px,(page.height - self.height)/2); width: parent.width; height: 156px;
                 Image { y: 10px; width: 52px; height: 52px; colorize: Colors.signal; source: @image-url("assets/brand.svg"); }
                 Caption { y: 86px; height: 34px; width: parent.width; text: "Загружаем музыку…"; horizontal-alignment: center; }
             }
         }
     }
     strip := PlayerStrip {
-        x: 0px; y: root.height - self.height; width: root.width;
+        x: Colors.apple ? root.side : 0px; y: Colors.apple ? 0px : root.height - self.height; width: root.width - self.x;
         track: root.track-title; artist: root.track-artist; cover: root.track-art;
-        format: root.track-format; playing: root.playing; favorite: root.favorite;
-        shuffle: root.shuffle; repeat-mode: root.repeat-mode; active-queue: root.nav == 4;
+        format: root.track-format; playing: root.playing; favorite: root.favorite; pending: root.pending;
+        shuffle: root.shuffle; smart: root.smart; dj: root.dj; compact: root.compact; recommended: root.recommended;
+        repeat-mode: root.repeat-mode; active-queue: root.nav == 4 && Panel.page < 0;
         elapsed: root.elapsed; total: root.total; progress: root.progress; seconds: root.duration-seconds;
         seekable: root.seekable; volume: root.volume; local: root.local; has-queue:root.queued;
-        action(cmd) => {root.action(cmd);}
-        position(f) => {root.position(f);}
-        loudness(f) => {root.loudness(f);}
+        action(cmd) => {root.leave-search(); root.action(cmd);}
+        position(f) => {root.leave-search(); root.position(f);}
+        loudness(f) => {root.leave-search(); root.loudness(f);}
     }
 
-    if root.status != "" && root.modal == 0 && Panel.page != 0 : Rectangle {
-        x: root.side + root.pad; y: root.height - strip.height - 65px; width: root.area; height: 51px;
-        background: Colors.raised; border-color: Colors.edge; border-width: 1px; border-radius: 10px;
-        Label { x: 18px; width: parent.width - 73px; height: parent.height; font-size: 14px; wrap: word-wrap; text: root.status; }
-        Action { x: parent.width - 47px; y: 4px; width: 42px; height: 42px; quiet: true; label: "Скрыть сообщение";
-            glyph: @image-url("assets/close.svg"); clicked => {root.action("clear");} }
+    if root.status != "" && !root.overlay-open : Rectangle {
+        private property <length> controls: root.status-action == "" ? 54px : 126px;
+        x: root.side + (root.width - root.side - self.width) / 2;
+        y: root.content-start + root.content-height - self.height - 14px;
+        width: clamp(ceil(message.preferred-width / 1px) * 1px + self.controls + 2px, 148px, 366px);
+        height: max(34px, min(60px, message.preferred-height + 12px));
+        background: Colors.raised; border-color: Colors.edge; border-width: 1px; border-radius: 12px;
+        drop-shadow-color: #00000036; drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
+        TouchArea {}
+        message := Label {
+            x: 14px; width: parent.width - parent.controls; height: parent.height - 8px;
+            font-size: 13px; wrap: word-wrap; text: root.status;
+        }
+        if root.status-action != "" : Action {
+            x: parent.width - 107px; width: 72px; height: 30px; quiet: true;
+            text: root.status-action == "sound" ? "Звук" : "Открыть"; ink: Colors.accent; size: 13px;
+            clicked => {root.action(root.status-action);}
+        }
+        Action { x: parent.width - 34px; width: 31px; height: 30px; quiet: true; label: "Скрыть сообщение";
+            glyph: @image-url("assets/close.svg"); ink: Colors.muted; icon-size: 14px; clicked => {root.action("clear");} }
     }
 
     if root.modal > 0 : Rectangle {
@@ -457,34 +704,41 @@ export component Studio inherits Window {
         TouchArea { clicked => {root.dismiss();} }
         Rectangle {
             width: root.modal == 1 ? 291px : 389px;
-            height: root.modal == 1 ? 65px + 43px * (root.nav == 4 || root.nav == 5 || root.nav == 6 ? 7 : 6) :
-                root.modal == 2 ? 413px : 239px;
-            x: root.modal == 1 ? root.width - root.pad - self.width : (root.width - self.width) / 2;
-            y: root.modal == 1 ? max(12px,min(root.height - strip.height - self.height - 8px,
-                126px + root.list-y + root.menu-row * 61px + page.content-y)) : (root.height - self.height) / 2;
+            private property <length> pitch: root.compact ? 32px : 36px;
+            private property <length> menu-bottom: root.content-start + root.content-height - self.height - 8px;
+            height: root.modal == 1 ? 50px + self.pitch * (root.nav == 4 || root.nav == 5 ? 7 : 6) :
+                root.modal == 2 ? min(413px, 72px + (root.lists.length + 1) * 47px) :
+                root.modal == 5 ? 239px : root.modal == 3 && root.form-error == "" ? 188px : 216px;
+            x: root.modal != 1 ? (root.width - self.width) / 2 :
+                root.menu-x < 0px ? root.width - root.pad - self.width - 44px :
+                root.menu-x + self.width + 12px < root.width ? root.menu-x + 4px : root.menu-x - self.width - 4px;
+            y: root.modal == 1 ? clamp(root.menu-y - 20px,root.content-start + 8px,self.menu-bottom) : (root.height - self.height) / 2;
             border-width: 1px; border-color: Colors.edge; border-radius: 14px; background: root.modal == 1 ? Colors.raised : Colors.base;
             drop-shadow-blur: 24px; drop-shadow-color: #00000066; drop-shadow-offset-y: 6px;
             TouchArea {}
-            Label { x: 22px; y: 12px; height: 36px; width: parent.width - 80px; font-size: root.modal == 1 ? 16px : 19px; font-weight: 660;
+            Label { x: 22px; y: root.modal == 1 ? 4px : 12px; height: 36px; width: parent.width - 80px; font-size: root.modal == 1 ? 15px : 19px; font-weight: 660;
                 text: root.modal == 1 ? root.rows[root.menu-row].title : root.modal == 2 ? "Добавить в плейлист"
-                    : root.modal == 3 ? "Новый плейлист" : root.nav == 5 ? "Удалить плейлист?" : "Очистить очередь?"; }
-            Action { x: parent.width - 55px; y: 11px; width: 40px; height: 40px; quiet: true;
+                    : root.modal == 3 ? "Новый плейлист" : root.modal == 5 ? "Источник обновлений" : root.nav == 5 ? "Удалить плейлист?" : "Очистить очередь?"; }
+            DialogAction { x: parent.width - 52px; y: root.modal == 1 ? 4px : 12px; width: 36px; height: 36px; quiet: true;
                 label: "Закрыть"; glyph: @image-url("assets/close.svg"); clicked => {root.dismiss();} }
             if root.modal == 1 : Rectangle {
-                x: 8px; y: 53px; width: parent.width - 16px; height: parent.height - 58px;
+                x: 8px; y: 42px; width: parent.width - 16px; height: parent.height - 50px;
+                private property <length> step: parent.pitch;
                 for op[i] in [
                     {label:"Слушать дальше", name:"next-up", icon:@image-url("assets/next.svg")},
-                    {label:"Добавить в очередь", name:"enqueue", icon:@image-url("assets/queue.svg")},
+                    {label:root.nav == 4 ? "Повторить в конце" : "Добавить в очередь", name:"enqueue", icon:@image-url("assets/queue.svg")},
                     {label:"Добавить в плейлист", name:"to-list", icon:@image-url("assets/playlist.svg")},
                     {label:root.rows[root.menu-row].liked ? "Убрать из любимых" : "В любимые треки", name:"favorite", icon:@image-url("assets/heart.svg")},
                     {label:"К альбому", name:"album", icon:@image-url("assets/disc.svg")},
                     {label:"К исполнителю", name:"artist", icon:@image-url("assets/profile.svg")},
-                    {label:root.nav == 4 ? "Убрать из очереди" : root.nav == 6 ? "Убрать из библиотеки" : "Убрать из плейлиста", name:"remove", icon:@image-url("assets/trash.svg")}
-                ] : Action {
-                    y: i * 43px; width: parent.width; height: 41px; size: 14px; icon-size: 18px; text: op.label; glyph: op.icon;
-                    visible: i != 6 || (root.nav == 4 || root.nav == 5 || root.nav == 6);
-                    enabled: (i != 4 && i != 5) || root.rows[root.menu-row].available;
+                    {label:root.nav == 4 ? "Убрать из очереди" : "Убрать из плейлиста", name:"remove", icon:@image-url("assets/trash.svg")}
+                ] : DialogAction {
+                    y: i * parent.step; width: parent.width; height: parent.step - 1px; size: 14px; icon-size: 17px; text: op.label; glyph: op.icon;
+                    visible: i != 6 || (root.nav == 4 || root.nav == 5);
+                    enabled: i == 4 ? root.rows[root.menu-row].has-album : i == 5 ? root.rows[root.menu-row].has-artist :
+                        i == 0 && root.nav == 4 ? root.menu-row + root.page-offset != root.queue-cursor : true;
                     quiet: true; align-left: true;
+                    init => {if i == (root.nav == 4 && root.menu-row + root.page-offset == root.queue-cursor ? 1 : 0) {self.focus();}}
                     clicked => {
                         if op.name == "to-list" {root.modal = 2;}
                         else { root.item(op.name,root.menu-row); root.dismiss(); }
@@ -492,38 +746,50 @@ export component Studio inherits Window {
                 }
             }
             if root.modal == 2 : ScrollView {
-                x: 18px; y: 75px; width: parent.width - 36px; height: parent.height - 96px;
-                content-height: max(self.height, (root.lists.length + 1) * 47px);
+                x: 10px; y: 54px; width: parent.width - 20px; height: parent.height - 70px;
+                content-width: self.width; content-height: max(self.height, (root.lists.length + 1) * 47px);
                 horizontal-scrollbar-policy: always-off;
-                Action { x: 0px; y: 0px; width: 332px; align-left: true; quiet: true; ink: Colors.accent;
+                DialogAction { x: 0px; y: 0px; width: parent.width - 8px; align-left: true; quiet: true; ink: Colors.accent;
+                    init => {self.focus();}
                     text: "Создать плейлист"; glyph: @image-url("assets/add.svg"); clicked => {root.new-list(root.menu-row);} }
                 for name[i] in root.lists : Tap {
-                    x: 0px; y: (i + 1)*47px; width: 332px; height: 43px; label: name; border-radius: Colors.radius;
+                    in-dialog: true;
+                    x: 0px; y: (i + 1)*47px; width: parent.width - 8px; height: 43px; label: name; border-radius: Colors.radius;
                     background: self.hovered || self.focused ? Colors.raised : Colors.transparent;
-                    Label { x: 16px; width: parent.width - 28px; text: name; }
+                    Image { x: 14px; width: 18px; height: 18px; colorize: Colors.muted; source: @image-url("assets/playlist.svg"); }
+                    Label { x: 43px; width: parent.width - 55px; text: name; }
                     clicked => {root.item("add-list",i);}
                 }
             }
-            if root.modal == 3 : Input {
-                x: 23px; y: 74px; width: 343px; value <=> root.list-name; placeholder: "Название плейлиста";
+            if root.modal == 3 || root.modal == 5 : Input {
+                x: 23px; y: 65px; width: 343px; value <=> root.form-value;
+                placeholder: root.modal == 5 ? "owner/repo" : "Название плейлиста";
                 init => {self.activate();}
-                submit(name) => {root.playlist(name,root.menu-row);}
+                changed-value(_) => {root.form-error = "";}
+                submit(_) => {root.submit-form();}
             }
-            if root.modal == 3 && root.list-error != "" : Caption { x: 24px; y: 121px; width: 342px; height: 32px; text: root.list-error; color: Colors.warning; }
+            if root.modal == 5 || root.form-error != "" : Caption {
+                x: 24px; y: 109px; width: 342px; height: root.modal == 5 ? 52px : 39px; font-size: 13px; wrap: word-wrap;
+                text: root.form-error != "" ? root.form-error : "Выберите доверенный репозиторий Riff на GitHub. Чтобы отключить его, очистите поле.";
+                color: root.form-error == "" ? Colors.muted : Colors.warning;
+            }
             if root.modal == 4 : Caption {
                 x: 23px; y: 69px; width: 342px; height: 68px; wrap: word-wrap;
                 text: root.nav == 5 ? "Плейлист исчезнет только из Riff. Файлы и музыка в Deezer сохранятся." :
                     "Будут удалены треки из очереди Riff. Избранное и плейлисты сохранятся.";
             }
-            if root.modal >= 3 : Action { x: 23px; y: 169px; width: 137px; text: "Отмена"; clicked => {root.dismiss();} }
-            if root.modal >= 3 : Action { x: 172px; y: 169px; width: 194px; primary: true;
-                text: root.modal == 3 ? "Создать" : root.nav == 5 ? "Удалить" : "Очистить";
-                clicked => { if root.modal == 3 {root.playlist(root.list-name,root.menu-row);}
-                    else {root.action("delete");root.dismiss();} } }
+            if root.modal >= 3 : DialogAction { x: 23px; y: parent.height - 65px; width: 137px; text: "Отмена";
+                init => {if root.modal == 4 {self.focus();}}
+                clicked => {root.dismiss();} }
+            if root.modal >= 3 : DialogAction { x: 172px; y: parent.height - 65px; width: 194px; primary: true;
+                enabled: root.modal != 5 || root.form-value != Panel.update-source;
+                text: root.modal == 5 ? (root.form-value == "" ? "Отключить" : "Сохранить") :
+                    root.modal == 3 ? "Создать" : root.nav == 5 ? "Удалить" : "Очистить";
+                clicked => {root.submit-form();} }
         }
     }
 
-    if Panel.page == 0 : Rectangle {
+    if Panel.account-open && !Dialog.opened : Rectangle {
         width: root.width; height: root.height;
         background: Colors.dark-glass;
         TouchArea { clicked => {Panel.action("close");} }

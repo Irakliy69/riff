@@ -1,4 +1,4 @@
-import { Label, Caption, Action, Tap, Colors } from "controls.slint";
+import { Label, Caption, Action, Tap, Colors, FocusLayer } from "controls.slint";
 
 export component Cover inherits Rectangle {
     in property <image> art;
@@ -36,14 +36,19 @@ export component Scrubber inherits FocusScope {
         max(0, min(1, root.value));
     accessible-role: slider; accessible-label: root.label;
     accessible-value: round(root.ratio * 100) + "%";
-    accessible-enabled: root.interactive;
-    enabled: root.interactive;
+    accessible-enabled: root.enabled;
+    enabled: root.interactive && !FocusLayer.modal;
     key-pressed(ev) => {
         if ev.text == Key.LeftArrow || ev.text == Key.RightArrow {
             root.changed-value(max(0,min(1,root.value + (ev.text == Key.RightArrow ? root.step : -root.step))));
             return accept;
         }
         return reject;
+    }
+    // A thumb alone is easy to miss and looks the same as hover.
+    if root.enabled && root.has-focus : Rectangle {
+        x: -4px; width: root.width + 8px; height: 17px;
+        border-radius: 8.5px; border-width: 2px; border-color: Colors.accent;
     }
     Rectangle {
         height: 5px;
@@ -53,16 +58,16 @@ export component Scrubber inherits FocusScope {
         Rectangle {
             x: 0px; width: root.ratio * parent.width; height: parent.height;
             border-radius: 3px;
-            background: area.has-hover || area.pressed ? Colors.accent : root.plain || Colors.covers ? Colors.ink : Colors.signal;
+            background: area.has-hover || area.pressed ? Colors.accent : root.plain || Colors.spotify ? Colors.ink : Colors.signal;
         }
         if root.interactive && (area.has-hover || area.pressed || root.has-focus) : Rectangle {
             width: 12px; height: 12px; border-radius: 6px;
             x: max(0px, min(parent.width - self.width, root.ratio * parent.width - self.width / 2));
-            background: Colors.white;
+            background: Colors.ink;
         }
     }
     area := TouchArea {
-        enabled: root.interactive; mouse-cursor: pointer;
+        enabled: root.enabled; mouse-cursor: pointer;
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
                 root.changed-value(max(0,min(1,self.mouse-x / self.width)));
@@ -77,8 +82,13 @@ export component PlayerStrip inherits Rectangle {
     in property <image> cover;
     in property <string> format;
     in property <bool> playing;
+    in property <bool> pending;
     in property <bool> favorite;
     in property <bool> shuffle;
+    in property <bool> smart;
+    in property <bool> recommended;
+    in property <bool> dj;
+    in property <bool> compact;
     in property <int> repeat-mode;
     in property <bool> active-queue;
     in property <string> elapsed;
@@ -92,78 +102,143 @@ export component PlayerStrip inherits Rectangle {
     callback action(string);
     callback position(float);
     callback loudness(float);
-    height: 94px;
-    background: Colors.surface;
-    private property <length> center-width: min(520px,root.width * 0.42);
-    private property <length> left-width: (root.width - center-width)/2;
-    Rectangle { width: parent.width; height: 1px; y: 0px; background: Colors.edge; }
-    Rectangle {
-        x: 20px; width: root.left-width - 30px; height: parent.height;
-        Cover { x: 0px; width: 58px; height: 58px; art: root.cover; accent: root.track == ""; }
-        Label { x: 72px; y: 22px; width: parent.width - 119px; height: 25px; font-size: 15px; font-weight: 650;
-            text: root.track == "" ? "Нет трека" : root.track; }
-        Caption { x: 72px; y: 48px; height: 23px; width: parent.width - 119px; font-size: 13px;
-            text: root.track == "" ? "Выберите музыку" : root.artist; }
+    height: Colors.apple ? (root.compact ? 70px : 76px) : Colors.spotify ? (root.compact ? 78px : 88px) : root.compact ? 76px : 84px;
+    background: Colors.player;
+    private property <length> controls: Colors.apple ? 174px : Colors.spotify ? 228px : 204px;
+    private property <length> tools: Colors.apple && self.width < 700px ? 132px :
+        self.width < 890px ? 190px : self.width < 1060px ? 238px : self.width < 1190px ? 272px :
+        self.width < 1600px ? 324px : 360px;
+    private property <length> middle: min(720px,root.width * (root.width < 930px ? 0.34 : 0.39));
+    // Apple and Deezer fill the space between transport and tools. Past the
+    // width limit the track stays centered there, with equal gaps on both sides.
+    private property <length> free-x: root.controls + (Colors.apple ? 12px : 28px);
+    private property <length> free-width: root.width - root.tools - root.free-x - (Colors.apple ? 6px : 12px);
+    private property <length> details-width: Colors.spotify ? (root.width - root.middle) / 2 - 26px :
+        min(Colors.apple ? 760px : 960px, root.free-width);
+    private property <length> details-x: Colors.spotify ? 16px : root.free-x + (root.free-width - root.details-width) / 2;
+    private property <length> art-size: root.width < 900px ? 42px : Colors.apple || root.compact ? 46px : 54px;
+    private property <length> text-y: Colors.spotify ? root.height / 2 - 20px :
+        Colors.apple ? (root.compact ? 5px : 7px) : root.compact ? 8px : 10px;
+    Rectangle { width: parent.width; height: 1px; y: Colors.apple ? parent.height - 1px : 0px; background: Colors.edge; }
+
+    // One control group per function. Changing layout keeps the same playback state.
+    transport := HorizontalLayout {
+        x: Colors.spotify ? (root.width - self.width)/2 : Colors.apple ? 6px : 14px;
+        y: Colors.spotify ? (root.compact ? 4px : 8px) : (root.height - self.height)/2;
+        width: root.controls; height: 42px; alignment: center;
+        spacing: Colors.apple ? 0px : Colors.spotify ? 7px : 4px;
+        Action { width: Colors.apple ? 32px : 35px; height: 38px; quiet: true;
+            ink: root.shuffle || root.dj ? Colors.accent : Colors.muted;
+            glyph: root.dj ? @image-url("assets/disc.svg") : root.smart ? @image-url("assets/smart.svg") : @image-url("assets/shuffle.svg");
+            icon-size: root.smart || root.dj ? 21px : 17px;
+            label: root.dj ? "Вернуть очередь" : root.smart ? "Умно · выключить перемешивание" :
+                root.shuffle ? "Включить умное перемешивание" : "Перемешать";
+            accessible-checkable: true; accessible-checked: root.shuffle || root.dj;
+            clicked => {root.action(root.dj ? "dj" : "shuffle");}
+            if root.shuffle: Rectangle { y: 33px; width: 4px; height: 4px; border-radius: 2px; background: Colors.accent; }
+        }
+        Action { width: Colors.apple ? 34px : 38px; height: 38px; quiet: true; glyph: @image-url("assets/prev.svg");
+            label: "Предыдущий трек"; enabled: root.has-queue || root.track != "";
+            clicked => {root.action("prev");} }
         Action {
-            x: parent.width - 43px; width: 43px; quiet: true; icon-size: 19px;
+            width: Colors.spotify ? 38px : 42px; height: self.width; round: true; primary: !Colors.apple;
+            label: root.pending ? "Отменить загрузку" : root.playing ? "Пауза" : "Слушать"; icon-size: Colors.apple ? 26px : 19px;
+            glyph: root.pending ? @image-url("assets/close.svg") : root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg");
+            background: Colors.spotify ? (self.down ? #c2c2c2 : self.hovered ? #e5e5e5 : #ffffff)
+                : Colors.apple ? (self.down ? Colors.pressed : self.hovered ? Colors.hover : Colors.transparent)
+                : self.down ? Colors.fill-down : self.hovered ? Colors.fill-hover : Colors.fill;
+            border-color: Colors.spotify ? Colors.signal : Colors.ink;
+            ink: Colors.spotify ? Colors.black : Colors.ink;
+            clicked => {root.action("play");}
+        }
+        Action { width: Colors.apple ? 34px : 38px; height: 38px; quiet: true; glyph: @image-url("assets/next.svg");
+            label: "Следующий трек"; enabled: root.has-queue || root.track != "";
+            clicked => {root.action("next");} }
+        Action { width: Colors.apple ? 32px : 35px; height: 38px; quiet: true;
+            ink: root.repeat-mode == 0 ? Colors.muted : Colors.accent;
+            glyph: @image-url("assets/repeat.svg"); icon-size: 18px;
+            label: root.repeat-mode == 2 ? "Повтор трека" : root.repeat-mode == 1 ? "Повтор очереди" : "Повтор выключен";
+            clicked => {root.action("repeat");}
+            if root.repeat-mode == 2 : Label { x: 25px; y: 1px; width: 9px; height: 13px;
+                text: "1"; color: Colors.accent; font-weight: 750; font-size: 10px; }
+            if root.repeat-mode > 0: Rectangle { y: 33px; width: 4px; height: 4px; border-radius: 2px; background: Colors.accent; }
+        }
+    }
+
+    Rectangle {
+        x: root.details-x; width: root.details-width; height: parent.height;
+        // Balance the like button so Apple's title is centered over the seek bar.
+        private property <length> text-x: root.art-size + 10px + (Colors.apple && self.width >= 400px ? 38px : 0px);
+        private property <length> text-width: self.width - self.text-x - 40px;
+        art := Cover { x: 0px; width: root.art-size; height: self.width;
+            art: root.cover; accent: root.track == ""; }
+        Tap {
+            x: 0px; y: (parent.height - art.height)/2; width: art.width; height: art.height;
+            label: "К текущему треку в очереди"; enabled: root.has-queue;
+            border-color: Colors.accent; border-width: self.focused ? 2px : 0px; border-radius: art.border-radius;
+            clicked => {root.action("current-row");}
+        }
+        title := Label { x: parent.text-x; y: root.text-y; width: parent.text-width; height: 20px;
+            horizontal-alignment: Colors.apple ? center : left; font-size: 14px; font-weight: 640;
+            text: root.track == "" ? "Нет трека" : root.track; }
+        author := Caption { x: parent.text-x; y: root.text-y + 20px; width: parent.text-width; height: 17px; font-size: 12px;
+            horizontal-alignment: Colors.apple ? center : left;
+            text: root.pending ? "Загрузка…" : root.track == "" ? "Выберите трек" :
+                root.recommended ? "Рекомендация · " + root.artist : root.artist;
+            color: root.recommended ? Colors.accent : Colors.muted; }
+        Action {
+            // Follow left-aligned text; stay above the seek row in every layout.
+            x: Colors.apple ? parent.width - 38px : min(parent.width - 38px,
+                parent.text-x + max(title.preferred-width, author.preferred-width) + 8px);
+            y: root.text-y + 1px;
+            width: 38px; height: 36px; quiet: true; icon-size: 18px;
             glyph: root.favorite ? @image-url("assets/liked.svg") : @image-url("assets/heart.svg");
             ink: root.favorite ? Colors.signal : Colors.muted;
             label: root.favorite ? "Убрать из любимых" : "Добавить в любимые";
-            accessible-checkable: true; accessible-checked: root.favorite; enabled: root.track != "";
+            accessible-checkable: true; accessible-checked: root.favorite; enabled: root.track != "" && !root.pending;
             clicked => {root.action("like");}
         }
     }
+
     Rectangle {
-        width: root.center-width; height: parent.height;
-        HorizontalLayout {
-            y: 9px; height: 44px; width: parent.width;
-            spacing: 9px; alignment: center;
-            Action { width: 44px; quiet: true; selected: root.shuffle; glyph: @image-url("assets/shuffle.svg");
-                icon-size: 18px; label: "Перемешать"; accessible-checkable: true; accessible-checked: root.shuffle;
-                clicked => {root.action("shuffle");} }
-            Action { width: 44px; quiet: true; glyph: @image-url("assets/prev.svg");
-                label: "Предыдущий трек"; enabled: root.has-queue || root.track != "";
-                clicked => {root.action("prev");} }
-            Action { width: 44px; height: 44px; round: true; primary: true;
-                label: root.playing ? "Пауза" : "Слушать"; icon-size: 21px;
-                glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg");
-                clicked => {root.action("play");} }
-            Action { width: 44px; quiet: true; glyph: @image-url("assets/next.svg");
-                label: "Следующий трек"; enabled: root.has-queue || root.track != "";
-                clicked => {root.action("next");} }
-            Action { width: 44px; quiet: true; selected: root.repeat-mode != 0; glyph: @image-url("assets/repeat.svg");
-                label: root.repeat-mode == 2 ? "Повтор трека" : root.repeat-mode == 1 ? "Повтор очереди" : "Повтор выключен";
-                icon-size: 19px; clicked => {root.action("repeat");}
-                if root.repeat-mode == 2 : Label { x: 29px; y: 4px; width: 10px; height: 15px; text: "1"; color: Colors.accent; font-size: 11px; }
-            }
-        }
-        Caption { x: 0px; y: 57px; height: 24px; width: 53px; horizontal-alignment: right; font-size: 12px;
+        x: Colors.spotify ? (root.width - root.middle)/2 : root.details-x + root.art-size + 10px;
+        width: Colors.spotify ? root.middle : root.details-width - root.art-size - 10px;
+        height: 24px; y: root.height - (root.compact ? 27px : Colors.apple ? 29px : 33px);
+        property <length> time-width: root.seconds >= 3600 ? 53px : 36px;
+        Caption { x: 0px; height: 22px; width: parent.time-width; font-size: 11px;
             text: root.elapsed == "" ? "0:00" : root.elapsed; }
-        Scrubber { x: 65px; width: parent.width - 130px; y: 53px; height: 32px; label: "Перемотка";
+        Scrubber { x: parent.time-width + 4px; width: parent.width - 2 * self.x; height: 24px; label: "Перемотка";
             value: root.progress; interactive: root.seekable; step: 5 / max(1,root.seconds);
             changed-value(f) => {root.position(f);} }
-        Caption { x: parent.width - 53px; y: 57px; height: 24px; width: 53px; font-size: 12px;
-            text: root.total == "" ? "0:00" : root.total; }
+        Caption { x: parent.width - self.width; height: 22px; width: parent.time-width; font-size: 11px;
+            horizontal-alignment: right; text: root.total == "" ? "0:00" : root.total; }
     }
+
     Rectangle {
-        width: root.left-width; x: root.width - self.width; height: parent.height;
-        HorizontalLayout {
-            y: 25px; height: 44px; alignment: end; padding-right: 20px; spacing: 1px;
-            if root.format != "" && root.width >= 1180px : Action {
-                width: 60px; quiet: true; ink: Colors.accent; text: root.format; size: 12px;
-                clicked => {root.action("sound");}
-            }
-            if root.width > 990px: Action { width: 40px; quiet: true; glyph: @image-url("assets/lyrics.svg");
-                label: "Текст песни"; enabled: !root.local && root.track != ""; clicked => {root.action("lyrics");} }
-            Action { width: 40px; quiet: true; selected: root.active-queue; glyph: @image-url("assets/queue.svg");
-                label: "Очередь"; clicked => {root.action("queue");} }
-            Action { width: 40px; quiet: true; glyph: @image-url("assets/mini.svg");
-                label: "Мини-плеер"; clicked => {root.action("mini");} }
-            Action { width: 40px; quiet: true; label: root.volume == 0 ? "Включить звук" : "Выключить звук";
-                glyph: root.volume == 0 ? @image-url("assets/muted.svg") : @image-url("assets/volume.svg");
-                clicked => {root.action("mute");} }
-            Scrubber { width: root.width < 1020px ? 74px : 89px; label: "Громкость";
-                plain: true; value: root.volume; step: 0.05; changed-value(f) => {root.loudness(f);} }
+        width: root.tools; x: root.width - self.width; height: parent.height;
+        property <length> volume-width: root.tools < 160px ? 46px : root.tools < 220px ? 54px : root.tools < 270px ? 70px : root.tools < 360px ? 89px : 125px;
+        property <length> slider-x: Colors.apple ? self.width - (root.tools < 160px ? 45px : 90px) - self.volume-width : self.width - 21px - self.volume-width;
+        if root.format != "" && root.tools >= 320px : Action {
+            x: 0px; width: 58px; height: 36px; quiet: true; ink: Colors.accent; text: root.format; size: 12px;
+            label: "Формат источника · " + root.format; clicked => {root.action("sound");}
         }
+        if root.tools >= 230px && !root.local && root.track != "" : Action {
+            x: parent.slider-x - (Colors.apple ? 72px : 144px); width: 36px; height: 36px; quiet: true;
+            icon-size: 18px; glyph: @image-url("assets/lyrics.svg"); ink: Colors.muted;
+            label: "Текст песни"; enabled: !root.local && root.track != ""; clicked => {root.action("lyrics");}
+        }
+        if root.tools >= 160px : Action { x: Colors.apple ? parent.width - 45px : parent.slider-x - 108px;
+            width: 36px; height: 36px; quiet: true; selected: root.active-queue;
+            glyph: @image-url("assets/queue.svg"); icon-size: 19px;
+            label: "Очередь"; clicked => {root.action("queue");} }
+        Action { x: Colors.apple ? parent.width - (root.tools < 160px ? 42px : 81px) : parent.slider-x - 72px;
+            width: 36px; height: 36px; quiet: true; glyph: @image-url("assets/mini.svg"); icon-size: 18px;
+            label: "Мини-плеер"; clicked => {root.action("mini");} }
+        Action { x: parent.slider-x - 36px; width: 36px; height: 36px; quiet: true; icon-size: 18px;
+            label: root.volume == 0 ? "Включить звук" : "Выключить звук";
+            glyph: root.volume == 0 ? @image-url("assets/muted.svg") : @image-url("assets/volume.svg");
+            clicked => {root.action("mute");} }
+        Scrubber { x: parent.slider-x; width: parent.volume-width; height: 34px; label: "Громкость";
+            plain: true; value: root.volume; step: 0.05; changed-value(f) => {root.loudness(f);} }
     }
 }

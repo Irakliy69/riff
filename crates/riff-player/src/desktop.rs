@@ -19,7 +19,7 @@ enum Message {
     Menu(String),
     Navigate(String),
     Load(bool),
-    Sample(u64, Playback, bool),
+    Sample(u64, Option<Playback>, bool),
 }
 
 fn menu(window: &Window, proxy: EventLoopProxy<Message>) -> Result<Menu> {
@@ -29,7 +29,7 @@ fn menu(window: &Window, proxy: EventLoopProxy<Message>) -> Result<Menu> {
         true,
         &[
             &item("mini", "Мини-плеер"),
-            &item("audio", "Звук и FLAC"),
+            &item("audio", "Звук"),
             &item("theme", "Оформление"),
             &item("settings", "Настройки"),
             &item("browser", "Вход в Deezer"),
@@ -145,7 +145,7 @@ fn evaluate(
     hibernate: bool,
 ) -> bool {
     web.evaluate_script_with_callback(script, move |raw| {
-        let info = parse_snapshot(&raw).unwrap_or_default();
+        let info = parse_snapshot(&raw);
         let _ = proxy.send_event(Message::Sample(generation, info, hibernate));
     })
     .is_ok()
@@ -220,7 +220,10 @@ pub(super) fn run(launch: Launch) -> Result<()> {
                         window.set_visible(false);
                         let _ = web.set_visible(false);
                     }
-                    Command::Control(action) => control(&web, action),
+                    Command::Control(action) => {
+                        state.on_control(action);
+                        control(&web, action);
+                    }
                     Command::Track(id) => {
                         if let Some(url) = state.select(id) {
                             let _ = web.load_url(&url);
@@ -232,12 +235,13 @@ pub(super) fn run(launch: Launch) -> Result<()> {
                     }
                     Command::Economy(on) => state.save = on,
                     Command::Quality(rule) => state.rule = rule,
+                    Command::Audio(options) => state.audio = options,
                     Command::Theme(theme) => state.theme = theme,
                     Command::Hibernate => {
                         if state.hidden && loaded && web.url().is_ok_and(|s| is_player_url(&s)) {
                             evaluate(
                                 &web,
-                                &snapshot_script(true, true, state.rule, state.theme),
+                                &snapshot_script(true, true, state.rule, state.theme, state.audio),
                                 proxy.clone(),
                                 generation,
                                 true,
@@ -294,14 +298,11 @@ pub(super) fn run(launch: Launch) -> Result<()> {
                 if !hibernate {
                     state.pending = false;
                 }
-                if loaded && web.url().is_ok_and(|s| is_player_url(&s)) {
-                    if info.blocked
-                        || state.selection.is_some_and(|(id, _)| {
-                            info.track_id == Some(id) && info.state == Transport::Playing
-                        })
-                    {
-                        state.selection = None;
-                    }
+                if let Some(info) = info
+                    && loaded
+                    && web.url().is_ok_and(|s| is_player_url(&s))
+                {
+                    state.observed(&info);
                     if hibernate && state.hidden && info.state == Transport::Paused {
                         emit(Event::Geometry(geometry));
                         emit(Event::Hibernating);

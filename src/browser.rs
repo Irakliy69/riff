@@ -33,7 +33,7 @@ pub fn export() -> Result<PathBuf> {
         !dir.symlink_metadata()?.file_type().is_symlink(),
         "unexpected extension folder symlink"
     );
-    let script = riff_protocol::player_script(QualityRule::Strict, Theme::Graphite);
+    let script = riff_protocol::player_script(QualityRule::Observe, Theme::Graphite);
     let files: [(&str, &[u8]); 8] = [
         ("service.js", include_bytes!("../browser/service.js")),
         ("player.js", script.as_bytes()),
@@ -114,8 +114,7 @@ impl Browser {
         };
         // Only open one tab, even if a pending track or a second click asks
         // the player to show itself again before the extension is ready.
-        open::that_detached(url)
-            .map_err(|_| anyhow::anyhow!("could not open default browser"))?;
+        open::that_detached(url).map_err(|_| anyhow::anyhow!("could not open default browser"))?;
         Ok(session)
     }
 }

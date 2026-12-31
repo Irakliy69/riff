@@ -1,6 +1,6 @@
 //! Reads real public charts and search. Run with
 //! `cargo test -p riff-catalog -- --ignored --nocapture`.
-use riff_catalog::{Error, load, track};
+use riff_catalog::{DjCatalog, Error, load, track};
 use riff_protocol::{
     catalog::{Kind, Page, Request},
     is_cover_url,
@@ -24,6 +24,34 @@ fn fetch(request: Request) -> Page {
         assert!(track.cover.is_empty() || is_cover_url(&track.cover));
     }
     page
+}
+
+#[test]
+#[ignore = "needs the public metadata API"]
+fn public_dj_metadata() {
+    let catalogue = DjCatalog::new();
+    let seed = 3135556;
+    let bpm = catalogue.tempo(seed).unwrap();
+    assert!(bpm.is_none_or(|value| (55.0..=210.0).contains(&value)));
+    let options = catalogue.discover(27, &[seed], || true);
+    assert!(!options.is_empty() && options.len() <= 10);
+    assert!(
+        options
+            .iter()
+            .all(|song| song.id != seed && song.id > 0 && song.readable && song.local.is_none())
+    );
+    assert_eq!(
+        options
+            .iter()
+            .map(|song| song.id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        options.len()
+    );
+    println!(
+        "DJ metadata: {} candidates, tempo for seed {bpm:?}",
+        options.len()
+    );
 }
 
 #[test]

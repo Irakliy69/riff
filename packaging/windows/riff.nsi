@@ -10,8 +10,8 @@ OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\Riff"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-Icon "${ICONFILE}"
-UninstallIcon "${ICONFILE}"
+!define MUI_ICON "${ICONFILE}"
+!define MUI_UNICON "${ICONFILE}"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "Riff"
 VIAddVersionKey "FileDescription" "Riff Setup"
@@ -49,7 +49,7 @@ LangString NeedRuntime ${LANG_RUSSIAN} "Плееру требуется Microsof
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_OK|MB_ICONSTOP "Riff requires Windows x64."
+    MessageBox MB_OK|MB_ICONSTOP "Riff requires Windows x64." /SD IDOK
     Abort
   ${EndIf}
   SetRegView 32
@@ -72,23 +72,39 @@ Section "Riff"
   !insertmacro CheckRunning "riff.exe"
   !insertmacro CheckRunning "riff-player.exe"
   SetOutPath "$INSTDIR"
-  File "${BINDIR}/riff.exe"
-  File "${BINDIR}/riff-player.exe"
+  File "${BINDIR}\riff.exe"
+  File "${BINDIR}\riff-player.exe"
   File "${FONTLICENSE}"
   !ifdef WITH_LOADER
-    File "${BINDIR}/WebView2Loader.dll"
+    File "${BINDIR}\WebView2Loader.dll"
   !endif
   !ifdef WITH_PTHREAD
-    File "${BINDIR}/libwinpthread-1.dll"
+    File "${BINDIR}\libwinpthread-1.dll"
   !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\Riff.lnk" "$INSTDIR\riff.exe"
-  WriteRegStr HKCU "${APPKEY}" "DisplayName" "Riff"
-  WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$INSTDIR\riff.exe"
-  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${APPKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegDWORD HKCU "${APPKEY}" "NoModify" 1
-  WriteRegDWORD HKCU "${APPKEY}" "NoRepair" 1
+  StrCpy $2 '"$INSTDIR\Uninstall.exe"'
+  ReadRegStr $0 HKCU "${APPKEY}" "InstallLocation"
+  ${If} "$0" == ""
+    ReadRegStr $1 HKCU "${APPKEY}" "UninstallString"
+    ${If} "$1" != ""
+    ${AndIf} "$1" != "$2"
+      StrCpy $0 "$1"
+    ${EndIf}
+  ${EndIf}
+  ${IfNot} ${Silent}
+  ${OrIf} "$INSTDIR" == "$LOCALAPPDATA\Programs\Riff"
+  ${OrIf} "$0" == ""
+  ${OrIf} "$0" == "$INSTDIR"
+    CreateShortcut "$SMPROGRAMS\Riff.lnk" "$INSTDIR\riff.exe"
+    WriteRegStr HKCU "${APPKEY}" "DisplayName" "Riff"
+    WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$INSTDIR\riff.exe"
+    WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKCU "${APPKEY}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKCU "${APPKEY}" "UninstallString" "$2"
+    WriteRegStr HKCU "${APPKEY}" "QuietUninstallString" '$2 /S'
+    WriteRegDWORD HKCU "${APPKEY}" "NoModify" 1
+    WriteRegDWORD HKCU "${APPKEY}" "NoRepair" 1
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
@@ -96,7 +112,20 @@ Section "Uninstall"
   SetRegView 64
   !insertmacro CheckRunning "riff.exe"
   !insertmacro CheckRunning "riff-player.exe"
-  Delete "$SMPROGRAMS\Riff.lnk"
+  ReadRegStr $0 HKCU "${APPKEY}" "InstallLocation"
+  ${If} "$0" == ""
+    StrCpy $2 '"$INSTDIR\Uninstall.exe"'
+    ReadRegStr $1 HKCU "${APPKEY}" "UninstallString"
+    ${If} "$1" != ""
+    ${AndIf} "$1" != "$2"
+      StrCpy $0 "$1"
+    ${EndIf}
+  ${EndIf}
+  ${If} "$0" == ""
+  ${OrIf} "$0" == "$INSTDIR"
+    Delete "$SMPROGRAMS\Riff.lnk"
+    DeleteRegKey HKCU "${APPKEY}"
+  ${EndIf}
   Delete "$INSTDIR\riff.exe"
   Delete "$INSTDIR\riff-player.exe"
   Delete "$INSTDIR\WebView2Loader.dll"
@@ -104,5 +133,4 @@ Section "Uninstall"
   Delete "$INSTDIR\OFL.txt"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  DeleteRegKey HKCU "${APPKEY}"
 SectionEnd

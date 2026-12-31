@@ -4,12 +4,14 @@
 //!
 //! Calls block for at most [`BUDGET`], so run them on a worker thread.
 
+mod dj;
 mod http;
 mod wire;
 
 #[cfg(test)]
 mod tests;
 
+pub use dj::DjCatalog;
 use http::Client;
 use riff_protocol::catalog::{Kind, Page, Request, Track};
 use std::{fmt, time::Duration};
@@ -68,6 +70,29 @@ pub fn load(request: &Request) -> Result<Page, Error> {
     page(&Client::new(API, true, BUDGET), request)
 }
 
+/// Skip obsolete searches between the track request and each optional row.
+/// A superseded response must not enter the caller's page cache.
+pub fn load_current(request: &Request, current: impl Fn() -> bool) -> Option<Result<Page, Error>> {
+    load_progressive(request, current, |_| {})
+}
+
+/// Search can show tracks as soon as the first response arrives. The caller
+/// caches only the final page, once the optional sections have been fetched.
+pub fn load_progressive(
+    request: &Request,
+    current: impl Fn() -> bool,
+    on_tracks: impl FnOnce(&Page),
+) -> Option<Result<Page, Error>> {
+    if !current() {
+        return None;
+    }
+    let result = match request {
+        Request::Search(text) => search(&Client::new(API, true, BUDGET), text, &current, on_tracks),
+        _ => load(request),
+    };
+    current().then_some(result)
+}
+
 pub fn track(id: u64) -> Result<Track, Error> {
     one_track(&Client::new(API, true, BUDGET), id)
 }
@@ -80,7 +105,7 @@ fn one_track(api: &Client, id: u64) -> Result<Track, Error> {
 fn page(api: &Client, request: &Request) -> Result<Page, Error> {
     match request {
         Request::Home => home(api),
-        Request::Search(text) => search(api, text),
+        Request::Search(text) => search(api, text, || true, |_| {}),
         Request::Detail(Kind::Album, id) => album(api, &known(*id)?),
         Request::Detail(Kind::Artist, id) => artist(api, &known(*id)?),
         Request::Detail(Kind::Playlist, id) => playlist(api, &known(*id)?),
@@ -114,7 +139,12 @@ fn home(api: &Client) -> Result<Page, Error> {
 }
 
 /// Tracks are required; the tile rows are left empty if they fail or are slow.
-fn search(api: &Client, text: &str) -> Result<Page, Error> {
+fn search(
+    api: &Client,
+    text: &str,
+    current: impl Fn() -> bool,
+    on_tracks: impl FnOnce(&Page),
+) -> Result<Page, Error> {
     let text = text.trim();
     if text.is_empty() || text.chars().count() > MAX_QUERY {
         return Err(Error::InvalidRequest);
@@ -123,8 +153,20 @@ fn search(api: &Client, text: &str) -> Result<Page, Error> {
         &["search"],
         &[("q", text), ("limit", &FOUND_TRACKS.to_string())],
     )?;
+    let page = Page {
+        title: wire::clean(text),
+        subtitle: "Результаты поиска".into(),
+        tracks: wire::tracks(&raw.data, &Raw::default(), FOUND_TRACKS),
+        ..Default::default()
+    };
+    if !page.tracks.is_empty() && current() {
+        on_tracks(&page);
+    }
     let extras = api.capped(EXTRAS);
     let tiles = |path, kind| {
+        if !current() {
+            return Vec::new();
+        }
         extras
             .get(
                 &["search", path],
@@ -134,13 +176,10 @@ fn search(api: &Client, text: &str) -> Result<Page, Error> {
             .unwrap_or_default()
     };
     Ok(Page {
-        title: wire::clean(text),
-        subtitle: "Результаты поиска".into(),
-        cover: String::new(),
-        tracks: wire::tracks(&raw.data, &Raw::default(), FOUND_TRACKS),
         albums: tiles("album", Kind::Album),
         artists: tiles("artist", Kind::Artist),
         playlists: tiles("playlist", Kind::Playlist),
+        ..page
     })
 }
 

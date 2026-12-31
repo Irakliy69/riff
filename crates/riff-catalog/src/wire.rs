@@ -14,10 +14,12 @@ const MAX_TEXT: usize = 240;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Raw {
-    id: u64,
+    pub id: u64,
     title: Option<String>,
     name: Option<String>,
     duration: Option<u32>,
+    #[serde(deserialize_with = "number")]
+    pub bpm: Option<f32>,
     readable: Option<bool>,
     explicit_lyrics: Option<bool>,
     pub public: Option<bool>,
@@ -63,6 +65,21 @@ fn nested<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Entry>, D::E
         data: Vec<Entry>,
     }
     Ok(Option::<List>::deserialize(input)?.unwrap_or_default().data)
+}
+
+/// An optional extra: anything but a number is ignored, so it cannot invalidate
+/// the entry around it.
+fn number<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f32>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Number(f32),
+        Other(IgnoredAny),
+    }
+    Ok(match Value::deserialize(input)? {
+        Value::Number(value) => Some(value),
+        Value::Other(_) => None,
+    })
 }
 
 /// Drop control and bidirectional override characters and bound the length.
@@ -170,6 +187,10 @@ fn entries(list: &[Entry]) -> impl Iterator<Item = &Raw> {
         Entry::Known(raw) => Some(&**raw),
         Entry::Unknown(_) => None,
     })
+}
+
+pub(crate) fn ids(list: &[Entry]) -> impl Iterator<Item = u64> {
+    entries(list).map(|raw| raw.id).filter(|id| *id != 0)
 }
 
 pub(crate) fn tracks(list: &[Entry], album: &Raw, limit: usize) -> Vec<Track> {

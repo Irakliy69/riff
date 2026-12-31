@@ -17,6 +17,15 @@ html[data-riff="covers"] {
     --riff-accent-text: #ff768b;
     --riff-corner: 13px;
 }
+html[data-riff="spotify"] {
+    --riff-canvas: #121212;
+    --riff-sidebar: #080808;
+    --riff-panel: #1b1b1b;
+    --riff-hover: #303030;
+    --riff-accent: #1db954;
+    --riff-accent-text: #43df80;
+    --riff-corner: 6px;
+}
 html[data-riff] :is(.naboo, .naboo [data-theme="dark"], .naboo [data-theme="light"]) {
     color-scheme: dark;
     --tempo-colors-background-neutral-primary-default: var(--riff-canvas) !important;

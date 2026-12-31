@@ -5,10 +5,18 @@
   if (window !== window.top || !["https://www.deezer.com", "https://deezer.com"].includes(location.origin)) return;
   if (typeof window.__riff === "function") return;
   /* QUALITY_GUARD */
-  const quality = createQualityGuard("strict", () => control("pause"));
-  const styles = `/* THEME_STYLES */`;
+  /* QUALITY_SELECTOR */
+  /* TRANSITION */
+  const transition = createRiffTransition();
+  const selector = createRiffQualitySelector();
+  let preferred = "service";
+  const quality = createQualityGuard("strict", () => control("pause"), songEnded, holding);
+  const styles = "/* THEME_STYLES */";
+  let currentTheme = "/* INITIAL_THEME */";
   function applyTheme(theme) {
-    if (!document.documentElement || !document.head || !["covers", "graphite"].includes(theme)) return;
+    if (!["covers", "graphite", "spotify"].includes(theme)) return;
+    currentTheme = theme;
+    if (!document.documentElement || !document.head) return;
     if (document.documentElement.getAttribute("data-riff") !== theme) {
       document.documentElement.setAttribute("data-riff", theme);
     }
@@ -19,11 +27,12 @@
       document.head.appendChild(style);
     }
   }
-  document.addEventListener?.("DOMContentLoaded", () => applyTheme(/* INITIAL_THEME */), {once:true});
+  document.addEventListener?.("DOMContentLoaded", () => applyTheme(currentTheme), {once:true});
 
   const mediaSession = navigator.mediaSession;
   const actions = new Map();
   const supported = new Set(["play", "pause", "nexttrack", "previoustrack", "seekto"]);
+  const STARTS = new Set(["play", "nexttrack", "previoustrack"]);
   let clock = null;
   // The Media Session API has no getter for the site's action handlers or
   // position state. Retain the current registrations only, never a history.
@@ -31,7 +40,9 @@
     try {
       const set = mediaSession.setActionHandler.bind(mediaSession);
       mediaSession.setActionHandler = (name, handler) => {
-        set(name, handler);
+        // A media key is the user's choice, unlike a song that starts by itself.
+        const starts = typeof handler === "function" && STARTS.has(name);
+        set(name, starts ? details => { userControl(); return handler(details); } : handler);
         if (!supported.has(name)) return;
         if (typeof handler === "function") actions.set(name, handler);
         else actions.delete(name);
@@ -68,19 +79,44 @@
   const millis = n => Number.isFinite(n) ? Math.min(86400000, Math.max(0, Math.round(n * 1000))) : 0;
   const safe = read => { try { return read(); } catch { return undefined; } };
   const numeric = x => Number.isSafeInteger(Number(x)) && Number(x)>0 ? Number(x) : null;
+  const visible = node => !!node && !node.hidden && (node.checkVisibility
+    ? node.checkVisibility({checkVisibilityCSS:true, checkOpacity:true})
+    : !node.getClientRects || node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden");
   const idFromLink = (element, kind) => {
     const path = element?.getAttribute("href") || "";
     return numeric(path.split("/"+kind+"/")[1]?.split(/[/?#]/)[0]);
   };
+  let family = null;
   function account() {
     // Only the numeric profile ID is relevant. Never inspect a login input,
     // credentials, the cookie jar, storage, requests or private endpoints.
-    const own = find('.sidebar-user a[href*="/profile/"],[data-testid="user-menu"] a[href*="/profile/"],a[data-testid="profile-link"]');
-    const profile_id = numeric(safe(() => window.USER?.USER_ID)) || idFromLink(own, "profile");
-    const mustChoose = find('[data-testid="profile-selector"],.modal-profiles,[data-testid="choose-profile"]');
-    const authenticated = !mustChoose && (profile_id || find('[data-testid="user-menu"],[data-testid="profile-button"],.sidebar-user .avatar'));
+    // A Family account has no final ID until one of its profiles is chosen.
+    const chooser = find('[data-testid="profile-selector"],.modal-profiles,[data-testid="choose-profile"]');
+    if (visible(chooser)) {
+      family = null;
+      return { signed_in: null, profile_id: null };
+    }
     const login = find('a[href*="account.deezer.com/"][href*="/login"],[data-testid="login-button"]');
-    return { signed_in: authenticated ? true : login ? false : null, profile_id };
+    if (visible(login)) {
+      family = null;
+      return { signed_in:false, profile_id:null };
+    }
+    const user = safe(() => window.USER?.USER_ID);
+    const visitor = user != null && !numeric(user); // A present but empty ID is not an account.
+    const own = find('.sidebar-user a[href*="/profile/"],[data-testid="user-menu"] a[href*="/profile/"],a[data-testid="profile-link"]');
+    // The initial USER object can outlive a Family switch within the same page.
+    // A closed menu can keep its profile link in the DOM. Keep a previously
+    // confirmed Family choice when the menu disappears entirely, too.
+    const linked = idFromLink(own,"profile");
+    const initial = numeric(user);
+    if (visitor || family?.initial !== initial) family = null;
+    if (linked && !visitor && (visible(own) || linked !== initial && initial)) {
+      family = { initial, id:linked };
+    }
+    const profile_id = visitor ? null : family?.id || initial;
+    if (profile_id) return { signed_in: true, profile_id };
+    const menu = !visitor && find('[data-testid="user-menu"],[data-testid="profile-button"],.sidebar-user .avatar');
+    return { signed_in: visible(menu) ? true : null, profile_id };
   }
   function songId(track) {
     return numeric(track?.SNG_ID) || idFromLink(find('.player-track a[href*="/track/"],.player-control-bar a[href*="/track/"]'), "track");
@@ -89,20 +125,200 @@
   // The host navigates to a public Deezer track page after an explicit user
   // selection. Only a matching row or an exact track page may be played.
   let selected = null;
+  let owner = null;      // Where the selected song was last seen playing.
+  let missedEnd = false; // It ended and no snapshot has reported that yet.
+  let reported = 0;      // The latest end: 0 not reported, 1 reported, 2 playback went on.
+  let holdUntil = 0;     // Deezer may not continue by itself before this time.
+  const HOLD = 30000;    // Covers a slow snapshot and opening the next track.
+  const media = audio => audio?.srcObject || audio?.currentSrc || audio?.src || "";
+  const owns = audio => !!audio && owner?.audio === audio && owner.media === media(audio);
+  const currentId = () => songId(safe(() => window.dzPlayer?.getCurrentSong?.()));
+  // Only release Deezer's own continuation for the exact pair the host
+  // supplied. No second decoder or access to media bytes is involved.
+  let plan = {};
+  let boundary = null;
+  let handoff = null;
+  let skipIntro = null;
+  let tryingAlbum = null;
+  let unsettledSince = null;
+  let touched = -Infinity;
+  function userControl() {
+    touched = performance.now();
+    tryingAlbum = null;
+    boundary = null;
+    holdUntil = 0;
+  }
+  function configureAudio(options) {
+    const current = numeric(options?.current), next = numeric(options?.next);
+    const ms = x => Number.isSafeInteger(x) && x >= 0 && x <= 6000 ? x : 0;
+    const start = options?.start_volume;
+    if (plan.current !== current || plan.album !== numeric(options?.album)) tryingAlbum = null;
+    plan = {
+      current, next: next !== current ? next : null,
+      album: numeric(options?.album),
+      titleKey: options?.title_key,
+      intro: ms(options?.intro_ms), fade: ms(options?.fade_ms),
+      volume: Number.isInteger(start) && start >= 0 && start <= 100 ? start / 100 : null,
+    };
+    if (boundary && (boundary.from !== current || boundary.to !== plan.next)) boundary = null;
+    if (handoff && current === handoff.from && plan.next !== handoff.to &&
+        selected === handoff.to && currentId() === selected) {
+      // The queue was edited after the browser switched but before the host
+      // acknowledged the switch. Give the host the original end exactly once.
+      const active = player();
+      if (active && !active.paused && !active.ended) {
+        control("pause");
+        missedEnd = true;
+        holdUntil = performance.now() + HOLD;
+        release();
+      }
+    }
+    if (handoff && (current !== handoff.from || plan.next !== handoff.to)) handoff = null;
+    if (!current) transition.reset();
+  }
+  function queuedBySite() {
+    const dz = window.dzPlayer;
+    const next = safe(() => dz?.getNextSong?.());
+    if (next != null) return numeric(next.SNG_ID ?? next);
+    if (safe(() => dz?.isShuffle?.())) return null;
+    const index = safe(() => dz?.getTrackListIndex?.());
+    return Number.isSafeInteger(index) && index >= 0 ?
+      numeric(safe(() => dz.getTrackList()[index + 1]?.SNG_ID)) : null;
+  }
+  function ramps(audio) {
+    if (!audio || !selected || !plan.current) return;
+    if (selected === plan.current) transition.update(audio, plan.next ? plan.fade : 0, skipIntro === selected ? 0 : plan.intro);
+    else if (selected === handoff?.to) transition.update(audio, 0, skipIntro === selected ? 0 : handoff.fade);
+  }
+  function acceptNext(audio, id) {
+    if (!boundary || id !== boundary.to || performance.now() > boundary.until || !audio || audio.ended) return false;
+    const active = account();
+    if (active.signed_in !== true || active.profile_id !== plan.profile) return false;
+    handoff = boundary;
+    boundary = null;
+    selected = id;
+    skipIntro = null;
+    owner = null;
+    holdUntil = reported = 0;
+    missedEnd = false;
+    if (Number.isFinite(handoff.volume)) transition.setVolume(audio, handoff.volume);
+    ramps(audio);
+    return true;
+  }
+  function holding(audio) {
+    if (audio) {
+      if (boundary) {
+        const id = currentId();
+        if (acceptNext(audio,id)) return false;
+        // A service may issue play() before publishing the new track ID.
+        // Remember only the held start of an already predicted pair.
+        if (boundary.prepared && (!id || id === boundary.from) && !audio.ended &&
+            performance.now() <= boundary.until) {
+          boundary.held = {audio, source:media(audio)};
+        }
+      }
+      if (selected && selected === plan.current && !owner && currentId() === selected) {
+        if (plan.volume !== null) transition.setVolume(audio,plan.volume);
+        ramps(audio);
+      }
+    }
+    return performance.now() < holdUntil;
+  }
+  function release() {
+    tryingAlbum = null;
+    selected = owner = handoff = skipIntro = null;
+    transition.reset();
+  }
+  function songEnded(audio) {
+    // Deezer may start a song of its own before the host looks again, so keep
+    // the end of a song Riff asked for and hold that start. The end of any
+    // other song does neither. The same song may then be asked again.
+    if (owns(audio)) {
+      missedEnd = true;
+      holdUntil = performance.now() + HOLD;
+      if (plan.next && plan.current === selected) {
+        const prepared = owner.prepared || queuedBySite() === plan.next;
+        boundary = {from:selected, to:plan.next, fade:plan.fade, volume:transition.volume(audio),
+          until:performance.now() + 1800, prepared};
+      }
+    }
+    reported = 0;
+    release();
+  }
+  for (const name of ["pointerdown", "keydown"])
+    document.addEventListener?.(name, event => { if (event.isTrusted) userControl(); }, true);
+
+  // Album rows have no track links in the current UI. Match the requested
+  // id to the public track list in the document head, then require exactly
+  // that numbered, unsorted row. Never start the album's first song by guess.
+  function albumButton(id, main, titleKey) {
+    const songs = Array.from(document.querySelectorAll('meta[property="music:song"]'));
+    const at = songs.findIndex(node => {
+      const item = safe(() => new URL(node.content));
+      return item?.origin === location.origin && item.pathname.replace(/\/$/,"").endsWith("/track/"+id);
+    });
+    if (at < 0 || !main || main.querySelector('[aria-sort="descending"],[aria-sort="ascending"]')) return null;
+    const rows = main.querySelectorAll('[role="row"][aria-rowindex="'+(at + 1)+'"]');
+    if (rows.length !== 1) return null;
+    const row = rows[0];
+    const title = text(row.querySelector('[data-testid="title"]')?.textContent);
+    const number = title.match(/^(\d+)\.\s/);
+    if (!title || number && Number(number[1]) !== at + 1) return null;
+    const name = title.replace(/^\d+\.\s+/, "").trim();
+    if (!name) return null;
+    if (Number.isInteger(titleKey)) {
+      // The service may keep aria-rowindex while reordering the row contents.
+      let key = 0;
+      for (let i = 0; i < name.length; ++i) key = (Math.imul(key, 31) + name.charCodeAt(i)) >>> 0;
+      if (key !== titleKey) return null;
+    }
+    const needle = name.toLowerCase();
+    const controls = Array.from(row.querySelectorAll("button[aria-label]")).filter(button => {
+      const label = text(button.getAttribute("aria-label")).toLowerCase();
+      return label.includes(needle) && (/^(?:play|listen|слушать|воспроизвести|écouter|lire|reproducir|reproduzir|riproduci|ascolta|ouvir|tocar|abspielen|spiele)\s/.test(label)
+        || /\sabspielen$/.test(label));
+    });
+    return controls.length === 1 && !controls[0].disabled && controls[0].getAttribute("aria-disabled") !== "true" ?
+      controls[0] : null;
+  }
+
   function selectSong(id) {
-    if (!numeric(id) || selected === id || !account().signed_in) return;
-    const current = safe(() => window.dzPlayer?.getCurrentSong?.());
-    if (songId(current) === id && transport(player()) === "playing") { selected = id; return; }
+    if (!numeric(id) || selected === id || selector.status() === "pending" || !account().signed_in) return;
+    if (currentId() === id && transport(player()) === "playing") { selected = id; owner = null; return; }
     const path = "/track/" + id;
     const anchor = find('main a[href$="' + path + '"],.datagrid a[href$="' + path + '"]');
-    const row = anchor?.closest('[role="row"],[data-testid="track-item"],.datagrid-row,li,tr');
-    const exact = location.pathname?.replace(/\/$/,"").endsWith(path);
-    const scope = row || (exact && find('main,[role="main"],.page-content'));
-    if (!scope) return;
-    const node = scope.querySelector('button[data-testid="play_button"],button[data-testid="play-button"],button[aria-label="Play"],button[aria-label="Слушать"],button[aria-label="Воспроизвести"],button [data-testid="PlayIcon"]');
-    const target = node?.closest("button");
+    const rows = '[role="row"],[data-testid="track-item"],.datagrid-row,li,tr';
+    const row = anchor?.closest(rows);
+    const route = location.pathname?.replace(/\/$/,"");
+    const exact = route?.endsWith(path);
+    const play = 'button[data-testid="track_mix-play-button"],button[data-testid="play_button"],button[data-testid="play-button"],button[aria-label="Play"],button[aria-label="Слушать"],button[aria-label="Воспроизвести"],button [data-testid="PlayIcon"]';
+    let target = row?.querySelector(play)?.closest("button");
+    if (!target && plan.current === id && plan.album && route?.endsWith("/album/"+plan.album)) {
+      target = albumButton(id, find('main,[role="main"],.page-content'), plan.titleKey);
+      if (!target) {
+        // A long album may virtualise this row. Fall back only for the
+        // pending explicit request, without disturbing profile selection.
+        if (tryingAlbum?.id !== id) tryingAlbum = {id, since:performance.now()};
+        if (performance.now() - tryingAlbum.since >= 2500) {
+          tryingAlbum = null;
+          location.assign("https://www.deezer.com/en/track/"+id);
+        }
+        return;
+      }
+    }
+    if (!target && exact) {
+      const main = find('main,[role="main"],.page-content');
+      // Exclude the suggestions list even if the song itself has no play button.
+      for (const node of main?.querySelectorAll(play) ?? []) {
+        const button = node.closest("button");
+        if (button && !button.closest(rows)) { target = button; break; }
+      }
+    }
     if (!target || target.disabled || target.getAttribute("aria-disabled") === "true") return;
+    release();
+    boundary = null;
     selected = id;
+    holdUntil = 0;
     target.click();
   }
 
@@ -112,7 +328,9 @@
     if (active && !active.paused && !active.ended) return active;
     const all = document.querySelectorAll("audio");
     for (const audio of all) if (!audio.paused && !audio.ended) return audio;
-    if (active && !active.ended) return active;
+    // The element that played last stays current after its end. Falling back to
+    // a preloaded one would hide that end, and an idle one never reports it.
+    if (active) return active;
     for (const audio of all) if (audio.readyState > 0 && !audio.ended && (audio.currentSrc || all.length === 1)) return audio;
     return null;
   }
@@ -120,18 +338,43 @@
   function transport(audio) {
     if (audio && !audio.paused && !audio.ended) return "playing";
     const playing = safe(() => window.dzPlayer?.isPlaying?.());
-    if (playing === true || mediaSession?.playbackState === "playing" || button("pause")) return "playing";
+    if (playing === true) return "playing";
+    if (audio?.ended) return "paused"; // The controls below may be stale here.
+    if (mediaSession?.playbackState === "playing" || button("pause")) return "playing";
     if (playing === false || mediaSession?.playbackState === "paused" ||
-        (audio?.paused && !audio.ended && audio.readyState >= 2)) return "paused";
+        (audio?.paused && audio.readyState >= 2)) return "paused";
     return "unknown";
   }
 
   function snapshot() {
-    const audio = player();
     const meta = mediaSession?.metadata;
     const dz = window.dzPlayer;
     const track = safe(() => dz?.getCurrentSong?.());
-    const state = transport(audio);
+    const track_id = songId(track);
+    if (boundary?.held && track_id === boundary.to && performance.now() <= boundary.until) {
+      const {audio, source} = boundary.held;
+      delete boundary.held;
+      if (audio.paused && !audio.ended && media(audio) === source) {
+        safe(() => audio.play())?.catch?.(() => {});
+      }
+    }
+    const audio = player();
+    let state = transport(audio);
+    if (state === "playing" && audio && !audio.paused && !audio.ended) {
+      // Some engines keep one MediaSource active across a gapless join.
+      // Accept that path only at the predicted end of a prepared song.
+      if (!boundary && owner?.prepared && plan.current === selected && track_id === plan.next &&
+          performance.now() - touched > 1500 && Math.abs(owner.endAt - performance.now()) <= 4000) {
+        boundary = {from:selected, to:track_id, fade:plan.fade,
+          volume:transition.volume(owner.audio), until:performance.now()+500};
+      }
+      acceptNext(audio,track_id);
+    }
+    if (state === "playing" && !boundary?.held && holding() && audio?.paused) {
+      // Deezer still believes that the song held after an end is playing.
+      control("pause");
+      state = transport(audio);
+    }
     const art = meta?.artwork;
     const picture = art && (art.find(item => /^(384|400|500|512)x/.test(item.sizes))
         || art.find(item => /^(250|256|300)x/.test(item.sizes)) || art[0]);
@@ -140,12 +383,33 @@
     const elapsed = clock && state === "playing" ? (performance.now() - clock.time) * clock.rate / 1000 : 0;
     const position = audio?.currentTime ?? safe(() => dz?.getPosition?.()) ?? ((clock?.current || 0) + elapsed);
     const duration = millis([audio?.duration,clock?.duration,Number(track?.DURATION)].find(n => Number.isFinite(n) && n > 0));
-    const volume = audio?.volume ?? safe(() => dz?.getVolume?.());
-    const report = quality.inspect(audio, state, () => control("pause"));
+    const volume = transition.volume(audio) ?? safe(() => dz?.getVolume?.());
+    // Sound after the end comes from something else. The finished element is no
+    // evidence of its format.
+    const source = audio?.ended && state === "playing" ? null : audio;
+    const report = quality.inspect(source, state, () => control("pause"));
+    // An end is not reported again after a snapshot showed playback going on.
+    const waiting = boundary?.prepared && performance.now() < boundary.until;
+    const ended = !waiting && (missedEnd || !!audio?.ended && reported !== 2);
+    if (ended) { missedEnd = false; boundary = null; }
+    reported = ended ? 1 : reported && 2;
+    if (state === "playing" && !audio?.ended && selected !== null) {
+      if (track_id === selected) {
+        if (!report.blocked) {
+          const prepared = !!plan.next && selected === plan.current && queuedBySite() === plan.next;
+          owner = { audio, media: media(audio), prepared,
+            endAt: duration > 0 ? performance.now() + duration - millis(position) : Infinity };
+          if (audio && !audio.paused) ramps(audio);
+        }
+      } else if (owner && track_id !== null) release(); // The user chose another song.
+    }
     return {
       ...account(),
-      track_id: songId(track),
-      ended: !!audio?.ended,
+      preferred,
+      quality_status: selector.status(),
+      handoff_from: handoff?.from ?? null,
+      track_id,
+      ended,
       state: report.blocked && audio?.paused ? "paused" : state,
       ...report,
       title: text(meta?.title) || text(track?.SNG_TITLE) || text(find('.player-track a[href*="/track/"],.player-bottom .track-link')?.textContent),
@@ -172,7 +436,7 @@
           if (Number.isFinite(end)) audio.currentTime = Math.min(second, end);
         }
       } else if (audio && Number.isFinite(cmd.volume)) {
-        audio.volume = Math.max(0, Math.min(cmd.volume / 100, 1));
+        transition.setVolume(audio, cmd.volume / 100);
       }
       return;
     }
@@ -181,16 +445,18 @@
     if (name === "play" && state === "playing" || name === "pause" && state === "paused") return;
     if (name === "next") name = "nexttrack";
     if (name === "previous") name = "previoustrack";
+    if (STARTS.has(name)) userControl();
     if (actions.has(name)) {
-      const result = actions.get(name)({ action: name });
+      const result = safe(() => actions.get(name)({ action: name }));
       result?.catch?.(() => {});
     } else if (buttons[name]) {
       const target = button(name);
       if (target) {
         if (!target.disabled && target.getAttribute("aria-disabled") !== "true") target.click();
-      } else if (audio && name === "pause") audio.pause();
-      else if (audio && name === "play") audio.play().catch(() => {});
+      } else if (audio && name === "play") audio.play().catch(() => {});
     }
+    // The site's own control can be missing, fail or do nothing.
+    if (name === "pause" && audio && !audio.paused && !audio.ended) audio.pause();
   }
 
   function economy(enabled, hidden) {
@@ -207,8 +473,20 @@
 
   Object.defineProperty(window, "__riff", {
     configurable: false, enumerable: false, writable: false,
-    value: (cmd, save, hidden, policy, theme) => {
+    value: (cmd, save, hidden, policy, theme, options) => {
       if (cmd === "disconnect") {
+        // Stop only the song Riff asked for. Everything else is the user's.
+        const id = currentId();
+        if (selected !== null && (id === selected || id === null && owns(player()))) control("pause");
+        release();
+        boundary = null;
+        plan = {};
+        unsettledSince = null;
+        missedEnd = false;
+        holdUntil = 0;
+        currentTheme = null;
+        selector.disconnect();
+        preferred = "service";
         quality.set("observe");
         economy(false,false);
         document.getElementById("riff-appearance")?.remove();
@@ -216,10 +494,48 @@
         return null;
       }
       quality.set(policy);
+      if (options !== undefined) {
+        if (!options?.settling)
+          preferred = ["standard", "high", "flac"].includes(options?.quality) ? options.quality : "service";
+        const { signed_in, profile_id } = account();
+        const sameProfile = options?.profile === undefined || options.profile === profile_id;
+        const settling = signed_in == null || options?.settling && sameProfile && signed_in === true;
+        selector.configure(preferred, !settling && sameProfile ? signed_in : null, profile_id);
+        // A transient rerender must not reset the gain or forget the choice.
+        // No new selection is allowed until the same profile is confirmed.
+        if (settling) {
+          unsettledSince ??= performance.now();
+          if (performance.now() - unsettledSince > 3500) configureAudio(null);
+        } else {
+          unsettledSince = null;
+          configureAudio(sameProfile && signed_in === true ? options : null);
+          plan.profile = profile_id;
+        }
+        if ((!sameProfile || settling) && cmd?.select !== undefined) return null;
+      }
       if (cmd === "snapshot" || cmd === "configure") {
         applyTheme(theme);
         economy(save, hidden);
         return cmd === "snapshot" ? snapshot() : null;
+      }
+      // A newer transport request replaces an end that was not reported yet.
+      if (cmd === "toggle" && (missedEnd || boundary || selected && !owner && !handoff)) cmd = "pause";
+      if (cmd === "pause") {
+        if (missedEnd || boundary || player()?.ended) reported = 2;
+        // A click can precede the creation of the audio element. Cancel
+        // that pending start as well, even when the controls say paused.
+        if (selected && !owner && !handoff) {
+          release();
+          holdUntil = performance.now() + HOLD;
+        }
+      }
+      if (cmd?.seek !== undefined) skipIntro = selected;
+      if (cmd?.select !== undefined || cmd?.seek !== undefined ||
+          ["play", "pause", "toggle", "next", "previous"].includes(cmd)) {
+        if (cmd?.select === undefined) tryingAlbum = null;
+        missedEnd = false;
+        boundary = null;
+        if (cmd === "pause" || cmd?.seek !== undefined) transition.reset();
       }
       control(cmd);
       return null;

@@ -18,6 +18,12 @@ pub struct Track {
     pub local: Option<PathBuf>,
 }
 
+impl Track {
+    pub fn playable(&self) -> bool {
+        self.local.is_some() || (self.id > 0 && self.readable)
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {

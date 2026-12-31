@@ -16,7 +16,7 @@ import statistics, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROGRESS_BARS = {"graphite": (18, 101, 384), "covers": (22, 446, 312)}
+PROGRESS_BARS = {"graphite": (18, 101, 384), "covers": (18, 376, 284), "spotify": (18, 103, 424)}
 MPRIS, SNI = "org.mpris.MediaPlayer2", "org.kde.StatusNotifierItem"
 BUS_CONFIG = """<busconfig><type>session</type><listen>unix:dir={}</listen><policy context="default">
 <allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"""

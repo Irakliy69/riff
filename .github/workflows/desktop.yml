@@ -5,6 +5,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      browser:
+        description: Run Riff Link in Chrome for Testing with an isolated profile
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,11 +60,16 @@ jobs:
             libfontconfig1-dev libxkbcommon-dev libx11-dev libssl-dev libxdo-dev libasound2-dev \
             gstreamer1.0-plugins-good gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-libav \
             bubblewrap xdg-dbus-proxy dbus-x11 xvfb xauth python3-gi gir1.2-gtk-3.0 \
-            desktop-file-utils pkg-config cmake
+            desktop-file-utils pkg-config cmake openbox xdotool flac pulseaudio pulseaudio-utils
           desktop-file-validate packaging/linux/riff.desktop
       - name: Windows installer compiler
         if: runner.os == 'Windows'
         run: choco install nsis --yes --no-progress
+      - name: Select the installed macOS SDK
+        if: runner.os == 'macOS'
+        run: |
+          xcrun --sdk macosx --show-sdk-version
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Stable Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -69,7 +79,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-          node --test tests/*.test.mjs
+          npm test
           python -m unittest discover -s tests -p 'test_*.py'
       - name: Test the native workspace
         run: cargo test --workspace --locked
@@ -79,10 +89,20 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           target/release/riff --version | grep -F "$GITHUB_REPOSITORY"
+          python scripts/smoke_local.py target/release/riff
           /usr/bin/python3 scripts/memory_stress.py --quick --release
           /usr/bin/python3 scripts/memory_stress.py --quick --release --theme covers
+          /usr/bin/python3 scripts/memory_stress.py --quick --release --theme spotify
+      - name: Exercise Riff Link with a synthetic Family account
+        if: runner.os == 'Linux' && inputs.browser
+        run: |
+          npm ci --ignore-scripts
+          node_modules/.bin/playwright-core install --with-deps chromium
+          npm run test:browser -- target/release/riff
       - name: Package native binaries
         run: python scripts/package.py ${{ matrix.platform }}
+      - name: Smoke-test packaged installers
+        run: python scripts/smoke_install.py ${{ matrix.platform }} --repo "$GITHUB_REPOSITORY"
       - name: Save installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

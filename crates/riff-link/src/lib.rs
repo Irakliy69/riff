@@ -148,6 +148,9 @@ impl Server {
                 break client;
             }
             if started.elapsed() >= limits.handshake {
+                if stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 return Err(io::Error::new(
                     ErrorKind::TimedOut,
                     "the browser extension did not connect in time",
@@ -163,7 +166,7 @@ impl Server {
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
         let mut socket = WebSocket::from_partially_read(stream, early, Role::Server, Some(config));
-        let (code, result) = if incoming(Incoming::Connected) {
+        let (code, result) = if !stop.load(Ordering::Acquire) && incoming(Incoming::Connected) {
             relay(
                 &mut socket,
                 &mut http,
@@ -176,6 +179,7 @@ impl Server {
         } else {
             (CloseCode::Normal, Ok(()))
         };
+        drop(http);
         close(socket, code);
         result
     }
@@ -222,11 +226,15 @@ fn relay(
         // The page may still be loading its script and style.
         http.poll(false);
 
+        let mut unflushed = false;
         for _ in 0..BURST {
             match socket.flush() {
-                Ok(()) => drained = Instant::now(),
+                Ok(()) => {
+                    drained = Instant::now();
+                    unflushed = false;
+                }
                 Err(error) if would_block(&error) => break,
-                Err(error) => return failure(error),
+                Err(error) => return failure(error, stop),
             }
             let Some(text) = queue.pop_front() else {
                 if sender_alive {
@@ -240,8 +248,16 @@ fn relay(
             }
             // On `WouldBlock` the frame stays buffered and the next flush resumes it.
             match socket.write(Message::text(text)) {
-                Err(error) if !would_block(&error) => return failure(error),
-                _ => {}
+                Ok(()) => unflushed = true,
+                Err(error) if would_block(&error) => break,
+                Err(error) => return failure(error, stop),
+            }
+        }
+        if unflushed {
+            match socket.flush() {
+                Ok(()) => drained = Instant::now(),
+                Err(error) if would_block(&error) => {}
+                Err(error) => return failure(error, stop),
             }
         }
 
@@ -263,11 +279,14 @@ fn relay(
                 // Browser scripts cannot send pings, so these do not count as a heartbeat.
                 Ok(_) => {}
                 Err(error) if would_block(&error) => break,
-                Err(error) => return failure(error),
+                Err(error) => return failure(error, stop),
             }
         }
 
         if heard.elapsed() >= silence || drained.elapsed() >= silence {
+            if stop.load(Ordering::Acquire) {
+                return done;
+            }
             let error = io::Error::new(
                 ErrorKind::TimedOut,
                 "the browser extension stopped responding",
@@ -287,15 +306,20 @@ fn would_block(error: &Error) -> bool {
 }
 
 /// Maps a socket error to a close code and a message without any peer-supplied text.
-fn failure(error: Error) -> (CloseCode, io::Result<()>) {
+fn failure(error: Error, stop: &AtomicBool) -> (CloseCode, io::Result<()>) {
     use tungstenite::error::ProtocolError::ResetWithoutClosingHandshake;
     let (code, kind, text) = match error {
         Error::ConnectionClosed | Error::AlreadyClosed => return (CloseCode::Normal, Ok(())),
-        Error::Io(_) | Error::Protocol(ResetWithoutClosingHandshake) => (
-            CloseCode::Away,
-            ErrorKind::ConnectionReset,
-            "the browser extension disconnected",
-        ),
+        Error::Io(_) | Error::Protocol(ResetWithoutClosingHandshake) => {
+            if stop.load(Ordering::Acquire) {
+                return (CloseCode::Normal, Ok(()));
+            }
+            (
+                CloseCode::Away,
+                ErrorKind::ConnectionReset,
+                "the browser extension disconnected",
+            )
+        }
         Error::Capacity(_) => (
             CloseCode::Size,
             ErrorKind::InvalidData,
@@ -328,8 +352,24 @@ fn close(mut socket: WebSocket<TcpStream>, code: CloseCode) {
         sleep(pause);
         sent = socket.flush();
     }
+    let _ = socket.get_mut().shutdown(Shutdown::Write);
+    if !matches!(
+        code,
+        CloseCode::Size | CloseCode::Invalid | CloseCode::Protocol
+    ) {
+        while socket.can_read() && Instant::now() < deadline {
+            match socket.read() {
+                Ok(_) => {}
+                Err(error) if would_block(&error) => sleep(pause),
+                Err(Error::ConnectionClosed | Error::AlreadyClosed) => return,
+                Err(_) => break,
+            }
+        }
+        if !socket.can_read() {
+            return;
+        }
+    }
     let stream = socket.get_mut();
-    let _ = stream.shutdown(Shutdown::Write);
     let mut sink = [0; 4096];
     while Instant::now() < deadline {
         match stream.read(&mut sink) {
