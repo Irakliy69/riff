@@ -85,6 +85,9 @@ jobs:
         run: cargo test --workspace --locked --no-run
       - name: Test the native workspace
         timeout-minutes: 8
+        # Keep the latency measurement separate from the slow-reader stress test.
+        env:
+          RUST_TEST_THREADS: "1"
         run: cargo test --workspace --locked
       - name: Build both executables
         run: cargo build --workspace --locked --release

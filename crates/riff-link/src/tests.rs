@@ -384,27 +384,38 @@ fn relays_text_both_ways() {
 fn delivers_within_100_ms() {
     let rig = Rig::start();
     let mut client = rig.connect();
-    let mut worst_of_typical = |mut step: Box<dyn FnMut(&mut Client) + '_>| {
-        let mut times: Vec<_> = (0..15)
-            .map(|pause| {
-                sleep(Duration::from_millis(pause * 7));
+    let mut check_latency = |direction: &str, mut step: Box<dyn FnMut(&mut Client) + '_>| {
+        // Sample several full polling cycles. The original 15 samples could
+        // put an entire percentile on one scheduler hiccup on a shared runner.
+        let mut times: Vec<_> = (0..50)
+            .map(|sample| {
+                sleep(Duration::from_millis((sample * 7) % 100));
                 let started = Instant::now();
                 step(&mut client);
                 started.elapsed()
             })
             .collect();
         times.sort();
-        // Ignore a few outliers: a loaded test machine may stall any thread.
-        assert!(times[11] < Duration::from_millis(100), "{times:?}");
+        let p80 = times[times.len() * 4 / 5 - 1];
+        assert!(
+            p80 < Duration::from_millis(100),
+            "{direction} p80 {p80:?}: {times:?}"
+        );
     };
-    worst_of_typical(Box::new(|client| {
-        rig.send("x");
-        text(client);
-    }));
-    worst_of_typical(Box::new(|client| {
-        client.send(Message::text("x")).unwrap();
-        rig.event();
-    }));
+    check_latency(
+        "to browser",
+        Box::new(|client| {
+            rig.send("x");
+            assert_eq!(text(client), "x");
+        }),
+    );
+    check_latency(
+        "to Riff",
+        Box::new(|client| {
+            client.send(Message::text("x")).unwrap();
+            assert_eq!(rig.event().as_deref(), Some("x"));
+        }),
+    );
     rig.stop.store(true, Ordering::Release);
     assert_eq!(close_code(&mut client), CloseCode::Normal);
     rig.finish().unwrap();
