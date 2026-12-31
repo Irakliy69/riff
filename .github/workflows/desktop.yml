@@ -165,6 +165,15 @@ jobs:
         run: python scripts/package.py ${{ matrix.platform }}
       - name: Smoke-test packaged installers
         run: python scripts/smoke_install.py ${{ matrix.platform }} --repo "$GITHUB_REPOSITORY"
+      - name: Check upgrade from the published Windows 0.1.2 installer
+        if: runner.os == 'Windows' && github.repository == 'Irakliy69/riff' && inputs.browser
+        run: |
+          set -euo pipefail
+          previous=Riff_0.1.2_x64_Setup.exe
+          curl --proto '=https' --proto-redir '=https' --fail --location --retry 3 \
+            --output "$previous" "https://github.com/Irakliy69/riff/releases/download/v0.1.2/$previous"
+          echo "e65d297095996892058e984e166df971878f241b5fe03c1bfeb49fab4b15123c  $previous" | sha256sum --check
+          python scripts/smoke_install.py windows --repo "$GITHUB_REPOSITORY" --previous "$previous"
       - name: Save installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
