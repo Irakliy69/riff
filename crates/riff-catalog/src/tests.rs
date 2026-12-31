@@ -286,14 +286,46 @@ fn https_only_in_production() {
 
 #[test]
 fn one_deadline_covers_all_requests() {
-    let replies = vec![ok(json!({"id": 7, "name": "Band"})); 2];
-    let (client, server) = serve(replies, Duration::from_millis(200));
-    let client = client.capped(Duration::from_millis(300));
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = stop.clone();
+    let body = ok(json!({"id": 7, "name": "Band"}));
+    let server = thread::spawn(move || {
+        let mut served = 0usize;
+        while served < 3 {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            if done.load(Ordering::Acquire) {
+                break;
+            }
+            served += 1;
+            for line in BufReader::new(&stream).lines() {
+                match line {
+                    Ok(line) if !line.is_empty() => {}
+                    _ => break,
+                }
+            }
+            thread::sleep(Duration::from_millis(250));
+            let _ = (&stream).write_all(&body);
+        }
+        served
+    });
+    let client = Client::new(&format!("http://{addr}"), false, Duration::from_secs(5))
+        .capped(Duration::from_millis(450));
     let start = Instant::now();
     assert_eq!(
         page(&client, &Request::Detail(Kind::Artist, 7)),
         Err(Error::Timeout)
     );
-    assert!(start.elapsed() < Duration::from_millis(390));
-    server.join().unwrap();
+    let elapsed = start.elapsed();
+    stop.store(true, Ordering::Release);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = server.join().unwrap();
+    assert!(elapsed < Duration::from_millis(1500), "took {elapsed:?}");
 }

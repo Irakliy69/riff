@@ -275,7 +275,7 @@ impl Queue {
             return;
         }
 
-        if !self.cursor.is_some_and(|c| c < self.tracks.len()) {
+        if self.cursor.is_none_or(|c| c >= self.tracks.len()) {
             if self.tracks.len() >= MAX_QUEUE {
                 self.remove(MAX_QUEUE - 1);
             }

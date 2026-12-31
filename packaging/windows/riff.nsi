@@ -5,6 +5,11 @@ Unicode true
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Riff"
 !define URLKEY "Software\Classes\deezer"
 !define WEBVIEW "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+!ifdef NSIS_WIN32_MAKENSIS
+  !define SEP "\"
+!else
+  !define SEP "/"
+!endif
 
 Name "Riff"
 OutFile "${OUTFILE}"
@@ -73,14 +78,14 @@ Section "Riff"
   !insertmacro CheckRunning "riff.exe"
   !insertmacro CheckRunning "riff-player.exe"
   SetOutPath "$INSTDIR"
-  File "${BINDIR}/riff.exe"
-  File "${BINDIR}/riff-player.exe"
+  File "${BINDIR}${SEP}riff.exe"
+  File "${BINDIR}${SEP}riff-player.exe"
   File "${FONTLICENSE}"
   !ifdef WITH_LOADER
-    File "${BINDIR}/WebView2Loader.dll"
+    File "${BINDIR}${SEP}WebView2Loader.dll"
   !endif
   !ifdef WITH_PTHREAD
-    File "${BINDIR}/libwinpthread-1.dll"
+    File "${BINDIR}${SEP}libwinpthread-1.dll"
   !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Riff.lnk" "$INSTDIR\riff.exe"
