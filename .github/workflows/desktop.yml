@@ -29,7 +29,7 @@ env:
 
 jobs:
   windows-login:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_login
+    if: github.event_name == 'workflow_dispatch' && (inputs.windows_login || inputs.browser)
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -37,12 +37,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check normal sign-in windows with fresh profiles
-        shell: pwsh
-        run: |
-          npm ci --ignore-scripts
-          npx --no-install playwright-core install chromium --no-shell
-          $env:CHROMIUM = node -p "require('playwright-core').chromium.executablePath()"
-          python scripts/smoke_windows_browser.py
+        run: python scripts/smoke_windows_browser.py --live
 
   build:
     if: ${{ !inputs.windows_login }}
@@ -95,8 +90,11 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
-      - name: Check browser startup and sign-in handoff on Windows and macOS
-        if: runner.os != 'Linux' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
+      - name: Check browser startup and sign-in handoff with installed Chrome and Edge
+        if: runner.os == 'Windows' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
+        run: python scripts/smoke_windows_browser.py
+      - name: Check browser startup and sign-in handoff on macOS
+        if: runner.os == 'macOS' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
         run: |
           npm ci --ignore-scripts
           node_modules/.bin/playwright-core install chromium --no-shell

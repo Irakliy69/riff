@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an installed, sandboxed Chrome for Testing"]
+    #[ignore = "requires an installed, sandboxed Chromium-based browser"]
     fn playback_uses_only_the_fresh_window() {
         let temp = tempfile::tempdir().unwrap();
         #[cfg(unix)]
