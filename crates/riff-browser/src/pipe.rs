@@ -10,6 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_PACKET: usize = 256 * 1024;
+// The first window also pays for OS launch checks, profile initialization
+// and starting the renderer. Ordinary controls keep the shorter deadline.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
 // Chromium's pipe contract is also used by ChromeDriver, see
@@ -145,10 +148,15 @@ impl Pipe {
         session: Option<&str>,
     ) -> Result<Value> {
         self.send(method, params, session)?;
+        let timeout = if self.serial == 1 && method == "Target.createTarget" {
+            STARTUP_TIMEOUT
+        } else {
+            REPLY_TIMEOUT
+        };
         let mut reply = self
             .output
-            .recv_timeout(REPLY_TIMEOUT)
-            .context("no browser reply")?;
+            .recv_timeout(timeout)
+            .with_context(|| format!("no browser reply to {method}"))?;
         ensure!(
             reply["id"].as_u64() == Some(self.serial),
             "out-of-order reply"
@@ -203,14 +211,20 @@ mod tests {
     #[ignore = "requires an installed, sandboxed Chrome for Testing"]
     fn playback_uses_only_the_fresh_window() {
         let temp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let short = crate::profile::socket_directory(&std::env::temp_dir()).unwrap();
         let executable = std::env::var_os("CHROMIUM").unwrap();
-        let command = || {
+        let command = |dir: &std::path::Path| {
             let mut command = Command::new(&executable);
+            #[cfg(unix)]
+            if let Some(short) = &short {
+                command.env("TMPDIR", short.path());
+            }
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .arg(format!("--user-data-dir={}", temp.path().display()))
+                .arg(format!("--user-data-dir={}", dir.display()))
                 .args([
                     "--no-first-run",
                     "--no-default-browser-check",
@@ -219,11 +233,23 @@ mod tests {
                 ]);
             command
         };
+        // A saved session may be the first application to launch the
+        // browser after a reboot. Test cold startup before any warm-up.
+        let cold = temp.path().join("cold");
+        check_player(command(&cold));
+        assert!(!cold.join("DevToolsActivePort").exists());
         // Exercise the same close-and-reopen handoff as "I'm signed in".
         // The disposable local site signals when the window is ready.
-        close_login_window(command());
-        assert!(!temp.path().join("DevToolsActivePort").exists());
-        let mut browser = Pipe::launch(command()).unwrap();
+        let login = temp.path().join("sign in");
+        close_login_window(command(&login));
+        assert!(!login.join("DevToolsActivePort").exists());
+        check_player(command(&login));
+        assert!(!login.join("DevToolsActivePort").exists());
+    }
+
+    fn check_player(command: Command) {
+        let start = Instant::now();
+        let mut browser = Pipe::launch(command).unwrap();
         let result = browser
             .request(
                 "Target.createTarget",
@@ -231,6 +257,7 @@ mod tests {
                 None,
             )
             .unwrap();
+        eprintln!("Dedicated player startup took {:?}", start.elapsed());
         let target = result["targetId"].as_str().unwrap();
         let result = browser
             .request(
@@ -256,7 +283,6 @@ mod tests {
             )
             .unwrap();
         assert!(info["windowId"].is_number());
-        assert!(!temp.path().join("DevToolsActivePort").exists());
     }
 
     fn close_login_window(mut command: Command) {
@@ -264,7 +290,9 @@ mod tests {
         server.set_nonblocking(true).unwrap();
         let url = format!("http://{}/", server.local_addr().unwrap());
         let mut child = command.arg("--new-window").arg(url).spawn().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut deadline = Instant::now() + STARTUP_TIMEOUT;
+        let mut connections = 0;
+        let mut loaded = false;
         let mut requested = false;
         loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -276,17 +304,30 @@ mod tests {
             }
             if Instant::now() > deadline {
                 crate::login::finish(&mut child);
-                panic!("timed out waiting for login window, close requested = {requested}");
+                panic!(
+                    "login window timed out: {connections} connections, loaded = {loaded}, close requested = {requested}"
+                );
             }
-            if !requested && let Ok((mut stream, _)) = server.accept() {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+            if !loaded && let Ok((mut stream, _)) = server.accept() {
+                connections += 1;
+                // Winsock inherits nonblocking mode from the listener.
+                // A just-accepted connection need not have its HTTP bytes yet.
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
                 if matches!(stream.read(&mut [0u8; 1024]), Ok(1..)) {
-                    let _ = stream.write_all(
+                    stream
+                        .set_write_timeout(Some(Duration::from_secs(1)))
+                        .unwrap();
+                    loaded = stream.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
-                    );
-                    crate::login::close(&child);
-                    requested = true;
+                    ).is_ok();
                 }
+            }
+            if loaded && !requested && crate::login::close(&child) {
+                requested = true;
+                deadline = Instant::now() + REPLY_TIMEOUT;
             }
             thread::sleep(Duration::from_millis(40));
         }

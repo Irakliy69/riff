@@ -34,6 +34,7 @@ fn sign_in(
         .map_err(|_| BrowserFailure::Unavailable)?;
     let start = Instant::now();
     let mut closing = false;
+    let mut confirm_until = None;
     emit(Event::SigningIn);
     loop {
         if let Some(status) = child.try_wait().map_err(|_| BrowserFailure::Unavailable)? {
@@ -45,10 +46,7 @@ fn sign_in(
         let stop = match commands.recv_timeout(Duration::from_millis(180)) {
             Ok(Command::ConfirmLogin) => {
                 if !closing {
-                    // This is a request to close the dedicated login window.
-                    // Only the player can subsequently confirm the account.
-                    login::close(&child);
-                    closing = true;
+                    confirm_until = Some(Instant::now() + Duration::from_secs(3));
                 }
                 false
             }
@@ -56,6 +54,17 @@ fn sign_in(
             Err(RecvTimeoutError::Disconnected) => true,
             Err(RecvTimeoutError::Timeout) => false,
         };
+        // A window can still be opening on Windows. Only stop trying after
+        // delivery, and never send a second signal to a closing process.
+        if let Some(deadline) = confirm_until {
+            if login::close(&child) {
+                closing = true;
+                confirm_until = None;
+            } else if Instant::now() >= deadline {
+                confirm_until = None;
+                emit(Event::SigningIn);
+            }
+        }
         if stop || start.elapsed() > LOGIN_TIMEOUT {
             if !closing {
                 login::close(&child);

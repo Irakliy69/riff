@@ -20,8 +20,10 @@ pub(crate) struct Profile {
 // Chromium creates a Unix socket under TMPDIR. Long user or sandbox paths
 // can exhaust sockaddr_un before the browser even shows its first window.
 #[cfg(unix)]
-fn socket_directory(temp: &Path) -> std::io::Result<Option<tempfile::TempDir>> {
-    if temp.as_os_str().len() <= 48 {
+pub(crate) fn socket_directory(temp: &Path) -> std::io::Result<Option<tempfile::TempDir>> {
+    // macOS may expand /var to /private/var before adding the browser's
+    // own per-instance directory and socket name.
+    if temp.as_os_str().len() <= 36 {
         return Ok(None);
     }
     tempfile::Builder::new()
@@ -242,6 +244,8 @@ mod tests {
     #[test]
     fn long_temporary_paths_get_an_isolated_socket_directory() {
         assert!(socket_directory(Path::new("/tmp")).unwrap().is_none());
+        let folders = Path::new("/var/folders/ab/123456789012345678901234/T");
+        assert!(socket_directory(folders).unwrap().is_some());
         let short = socket_directory(&Path::new("/tmp").join("ю".repeat(50)))
             .unwrap()
             .unwrap();

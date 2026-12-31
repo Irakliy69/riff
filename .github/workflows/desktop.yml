@@ -74,6 +74,14 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+      - name: Check browser startup and sign-in handoff on Windows and macOS
+        if: runner.os != 'Linux' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
+        run: |
+          npm ci --ignore-scripts
+          node_modules/.bin/playwright-core install chromium --no-shell
+          CHROMIUM="$(node -p "require('playwright-core').chromium.executablePath()" | tr -d '\r')"
+          export CHROMIUM
+          cargo test --locked -p riff-browser playback_uses_only_the_fresh_window -- --ignored --nocapture
       - name: Source and protocol checks
         if: runner.os == 'Linux'
         run: |
@@ -99,14 +107,6 @@ jobs:
           /usr/bin/python3 scripts/memory_stress.py --quick --release
           /usr/bin/python3 scripts/memory_stress.py --quick --release --theme covers
           /usr/bin/python3 scripts/memory_stress.py --quick --release --theme spotify
-      - name: Check browser transport on Windows and macOS
-        if: runner.os != 'Linux' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
-        run: |
-          npm ci --ignore-scripts
-          node_modules/.bin/playwright-core install chromium --no-shell
-          CHROMIUM="$(node -p "require('playwright-core').chromium.executablePath()" | tr -d '\r')"
-          export CHROMIUM
-          cargo test --locked -p riff-browser playback_uses_only_the_fresh_window -- --ignored --nocapture
       - name: Check browser sign-in, Family, quality and session reuse
         if: runner.os == 'Linux' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
         run: |
@@ -137,7 +137,7 @@ jobs:
             sudo apparmor_parser -a "$profile"
             trap 'sudo apparmor_parser -R "$profile"' EXIT
           fi
-          xvfb-run -a cargo test --locked -p riff-browser playback_uses_only_the_fresh_window -- --ignored
+          xvfb-run -a cargo test --locked -p riff-browser playback_uses_only_the_fresh_window -- --ignored --nocapture
           # Only the test helper can use the loopback fixture. The release
           # binaries above have no test endpoints or browser override.
           cargo build --workspace --locked --features ui-test
