@@ -137,7 +137,7 @@ export component Preferences inherits Rectangle {
                 private property <length> source-y: root.sound-block + (Panel.preferred == 3 ? root.row-step : 0px);
                 private property <length> blend-y: self.source-y + (root.short ? 61px : 72px);
                 private property <length> sleep-y: self.blend-y + root.sound-block + root.row-step;
-                Label { y: 0px; height: 24px; width: parent.width; text: "Качество Deezer"; font-weight: 630; font-size: 16px; }
+                Label { y: 0px; height: 24px; width: parent.width; text: "Качество стриминга Deezer"; font-weight: 630; font-size: 16px; }
                 Segment {
                     x: 0px; y: parent.pick-y; width: parent.width; height: parent.pick-height;
                     choices: ["Как в Deezer", "128 кбит/с", "320 кбит/с", "FLAC"]; active: Panel.preferred;
@@ -321,25 +321,24 @@ export component AccountSheet inherits Rectangle {
     DialogAction {
         x: 24px; y: 187px; width: parent.width - 48px; height: 42px; size: 14px;
         text: root.setup ? (root.copied ? "Путь скопирован" : "Скопировать путь к папке") :
-            Panel.linked ? "Показать вкладку Deezer" : Panel.linking ? "Отменить вход" :
+            Panel.linked ? "Показать вкладку Deezer" : Panel.linking ? "Проверить вход" :
             Panel.loading ? "Открываем Deezer…" : Panel.returning ? "Открыть сессию Deezer" : "Почта и пароль Deezer";
         glyph: root.setup ? @image-url("assets/copy.svg") : Panel.linked ? @image-url("assets/external.svg") :
-            Panel.linking ? @image-url("assets/logout.svg") : @image-url("assets/mail.svg");
+            Panel.linking ? @image-url("assets/reload.svg") : @image-url("assets/mail.svg");
         enabled: !Panel.loading;
         clicked => {
             if root.setup { path.select-all(); path.copy(); root.copied = true; }
-            else {Panel.action(Panel.linked ? "browser" : Panel.linking ? "unlink" : "login");}
+            else {Panel.action(Panel.linked ? "browser" : Panel.linking ? "check-login" : "login");}
         }
     }
-    if root.setup || Panel.linked : DialogAction {
+    if Panel.linking || Panel.linked : DialogAction {
         x: 24px; y: 246px; width: parent.width - 48px; height: 40px; quiet: true; ink: Colors.muted;
         text: Panel.linked ? "Отключить Riff Link" : "Отменить вход"; glyph: @image-url("assets/logout.svg"); size: 13px;
         clicked => {Panel.action("unlink");}
     }
-    if !root.setup && !Panel.linked : Caption {
+    if !Panel.linking && !Panel.linked : Caption {
         x: 24px; y: 238px; width: parent.width - 48px; height: 64px; font-size: 12px; wrap: word-wrap;
-        text: Panel.linking ? "Riff вернётся на передний план после входа. Для ручного возврата нажмите значок Riff Link." :
-            "В Chrome или Edge понадобится расширение Riff Link. Для музыки оставьте вкладку Deezer открытой.";
+        text: "В Chrome или Edge понадобится расширение Riff Link. Для музыки оставьте вкладку Deezer открытой.";
     }
 }
 

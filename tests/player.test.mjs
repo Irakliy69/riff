@@ -247,6 +247,47 @@ test("sign-in needs an account, not just a page or a visitor ID", () => {
   assert.deepEqual(identity(run), [true, 42]);
 });
 
+test("current Deezer pages report the last public profile marker without USER", () => {
+  const {context,elements,run} = page();
+  context.dataLayer = [{deezer_user_id:42}, {event:"load"}];
+  assert.deepEqual(identity(run),[true,42]);
+  elements.set(CHOOSER,{});
+  context.dataLayer.push({deezer_user_id:"75"});
+  assert.deepEqual(identity(run),[null,null]);
+  elements.delete(CHOOSER);
+  assert.deepEqual(identity(run),[true,75]);
+  elements.set('a[href$="/login"],a[href$="/login/"],a[href*="/login?"],[data-testid="signup-button"]',{});
+  assert.deepEqual(identity(run),[false,null]);
+  elements.clear();
+  elements.set(MENU,{});
+  for (const id of [0,"0",null,"",false,true,"0xa5","1e5","-17","2.1",1.3,{},[15],Number.MAX_SAFE_INTEGER+1]) {
+    context.dataLayer.push({deezer_user_id:id});
+    assert.deepEqual(identity(run),[null,null]);
+  }
+  context.dataLayer = [{deezer_user_id:75},...Array(128).fill(null)];
+  elements.clear();
+  assert.deepEqual(identity(run),[null,null]);
+});
+
+test("a fresh personal link overrides a stale page marker but a visitor has no profile", () => {
+  const {context,elements,run} = page();
+  const link = '.sidebar-user a[href*="/profile/"],[data-testid="user-menu"] a[href*="/profile/"],a[data-testid="profile-link"]';
+  context.dataLayer = [{deezer_user_id:0}];
+  elements.set(link,{getAttribute:()=>"/en/profile/55"});
+  assert.deepEqual(identity(run),[true,55]);
+  context.dataLayer.push({deezer_user_id:12});
+  assert.deepEqual(identity(run),[true,55]);
+  elements.delete(link);
+  assert.deepEqual(identity(run),[true,55]);
+  context.dataLayer.push({deezer_user_id:0});
+  assert.deepEqual(identity(run),[null,null]);
+  context.dataLayer.push({deezer_user_id:39});
+  context.USER = { USER_ID:0 };
+  assert.deepEqual(identity(run),[null,null]);
+  context.USER = { USER_ID:42 };
+  assert.deepEqual(identity(run),[true,42]);
+});
+
 test("the Family chooser hides the account until a profile is chosen", () => {
   const { run, context, elements } = page();
   context.USER = { USER_ID: 42 };

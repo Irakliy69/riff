@@ -2,7 +2,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use tungstenite::client::ClientRequestBuilder;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Error, Message, WebSocket};
 
-use super::{Assets, Incoming, Limits, MAX_MESSAGE, Server};
+use super::{Assets, Incoming, Limits, MAX_MESSAGE, Outgoing, Server};
 
 const ID: &str = "abcdefghijklmnopabcdefghijklmnop";
 const ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
@@ -25,7 +25,7 @@ const WAIT: Duration = Duration::from_secs(10);
 struct Rig {
     host: String,
     nonce: String,
-    send: Option<Sender<String>>,
+    send: Option<Outgoing>,
     events: Receiver<Option<String>>,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<std::io::Result<()>>,
@@ -49,7 +49,7 @@ impl Rig {
             .and_then(|rest| rest.strip_suffix("/riff/connect"))
             .unwrap();
         let (host, nonce) = (host.to_owned(), nonce.to_owned());
-        let (send, outgoing) = channel();
+        let (send, outgoing) = server.channel(1024);
         let (report, events) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -75,7 +75,7 @@ impl Rig {
     }
 
     fn send(&self, text: impl Into<String>) {
-        self.send.as_ref().unwrap().send(text.into()).unwrap();
+        self.send.as_ref().unwrap().try_send(text.into()).unwrap();
     }
 
     fn event(&self) -> Option<String> {

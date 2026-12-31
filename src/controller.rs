@@ -90,6 +90,7 @@ pub struct Controller {
     last_sample: Option<Instant>,
     guard: SourceGuard,
     audio_sent: Option<(u64, u64, AudioOptions)>,
+    quality_request: u32,
     intro_ms: u16,
     cover: Option<String>,
     cover_local: Option<std::path::PathBuf>,
@@ -154,6 +155,7 @@ impl Controller {
             last_sample: None,
             guard: SourceGuard::default(),
             audio_sent: None,
+            quality_request: 0,
             intro_ms: 0,
             cover: None,
             cover_local: None,
@@ -213,7 +215,7 @@ impl Controller {
                 self.player_page = true;
                 self.ui.panel().set_link_ready(true);
                 self.ui.panel().set_link_info(
-                    "Выберите Google на странице Deezer, затем свой профиль Family. Дождитесь возврата в Riff.".into(),
+                    "Войдите в Deezer и выберите профиль Family, если он есть. Вошли в другой вкладке? Нажмите «Проверить вход».".into(),
                 );
                 self.command(Command::Quality(self.config.effective_quality()));
                 self.command(Command::Theme(self.config.theme));
@@ -471,6 +473,7 @@ impl Controller {
     fn audio_options(&self) -> AudioOptions {
         let mut options = AudioOptions {
             quality: self.config.preferred,
+            quality_request: self.quality_request,
             ..Default::default()
         };
         let Some(track) = self
@@ -775,6 +778,14 @@ impl Controller {
                 }
             }
             "browser" => self.browser_login(),
+            "check-login" if self.ready && self.login_pending && self.linked_engine() => {
+                let sent = self.session.as_ref().is_some_and(|s| s.check_login());
+                self.ui.panel().set_link_info(if sent {
+                    "Завершите вход или выберите профиль в подключённой вкладке. Riff откроется автоматически."
+                } else {
+                    "Нет ответа от Riff Link. Проверьте вкладку Deezer или начните вход заново."
+                }.into());
+            }
             "unlink" => {
                 self.unlink();
                 self.issue("Связь с вкладкой отключена.");
@@ -889,6 +900,7 @@ impl Controller {
             }
             "updates" => self.config.check_updates = !self.config.check_updates,
             "stream-service" | "stream-standard" | "stream-high" | "stream-flac" => {
+                self.quality_request = self.quality_request.wrapping_add(1);
                 self.config.preferred = match action {
                     "stream-standard" => StreamQuality::Standard,
                     "stream-high" => StreamQuality::High,
@@ -1009,7 +1021,14 @@ impl Controller {
             Event::Appearance => self.preferences(4),
             Event::Sound => self.preferences(2),
             Event::Mini => self.mini(),
-            Event::Browser => self.ask(Prompt::Browser),
+            Event::Browser => {
+                if self.ui.prompt.is_none() && self.full_visible && !self.player_page {
+                    // The embedded sign-in page can show a popup-blocked
+                    // error as soon as it hands the provider over to Riff.
+                    self.hide_player();
+                }
+                self.ask(Prompt::Browser);
+            }
             Event::External(raw) => {
                 if let Some(url) = riff_protocol::external_link(&raw) {
                     self.ask(Prompt::Link(url));
@@ -1411,6 +1430,16 @@ impl Controller {
         match self.ui.take_prompt() {
             Some(Prompt::Browser) if choice == "accept" => {
                 self.browser_login();
+            }
+            Some(Prompt::Browser)
+                if !self.player_page
+                    && !self.full_visible
+                    && self.session.is_some()
+                    && !self.linked_engine() =>
+            {
+                // Return to a usable Deezer form after cancelling the handoff.
+                self.command(Command::Login);
+                self.open_player(true);
             }
             Some(Prompt::Link(url)) if choice == "accept" => {
                 let _ = open::that_detached(url.as_str());

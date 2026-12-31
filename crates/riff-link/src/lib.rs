@@ -15,14 +15,18 @@ mod tests;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind, Read as _};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
+};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use http::{Gate, Http};
+use mio::net::TcpStream;
+use mio::{Events, Interest, Poll, Token, Waker};
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
 use tungstenite::{Error, Message, WebSocket};
@@ -30,7 +34,7 @@ use tungstenite::{Error, Message, WebSocket};
 /// Largest text message accepted in either direction, in bytes.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
-/// How often sockets and the stop flag are polled. Outgoing messages wake the loop at once.
+/// Check the stop flag and pending HTTP requests even when neither side has data.
 const TICK: Duration = Duration::from_millis(40);
 /// Upper bound for the closing handshake, and so for the delay of `run` after a stop.
 const CLOSE_GRACE: Duration = Duration::from_millis(500);
@@ -73,9 +77,38 @@ impl Default for Limits {
 /// A bound listener that has not accepted its extension yet.
 pub struct Server {
     listener: TcpListener,
+    poll: Poll,
+    wake: Arc<Waker>,
     gate: Gate,
     nonce: String,
     limits: Limits,
+}
+
+/// A bounded sender which also wakes the socket wait on the relay thread.
+pub struct Outgoing {
+    tx: Option<SyncSender<String>>,
+    wake: Arc<Waker>,
+}
+
+impl Outgoing {
+    pub fn try_send(&self, text: String) -> Result<(), TrySendError<String>> {
+        let Some(tx) = &self.tx else {
+            return Err(TrySendError::Disconnected(text));
+        };
+        tx.try_send(text)?;
+        // A notification can coalesce with an earlier one. The periodic
+        // maintenance tick also drains the channel if a wakeup fails.
+        let _ = self.wake.wake();
+        Ok(())
+    }
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        // Make disconnection visible before waking the socket thread.
+        drop(self.tx.take());
+        let _ = self.wake.wake();
+    }
 }
 
 impl Server {
@@ -103,8 +136,12 @@ impl Server {
             origin: format!("chrome-extension://{extension_id}"),
             socket_path: format!("{}{nonce}", http::SOCKET_PREFIX),
         };
+        let poll = Poll::new()?;
+        let wake = Arc::new(Waker::new(poll.registry(), Token(0))?);
         Ok(Self {
             listener,
+            poll,
+            wake,
             gate,
             nonce,
             limits: Limits::default(),
@@ -114,6 +151,18 @@ impl Server {
     /// The pairing page address. It contains the nonce, so do not log it.
     pub fn url(&self) -> String {
         format!("http://{}{}#{}", self.gate.host, http::PAGE, self.nonce)
+    }
+
+    /// Create the command channel for this server. Pass its receiver to run.
+    pub fn channel(&self, capacity: usize) -> (Outgoing, Receiver<String>) {
+        let (tx, rx) = sync_channel(capacity);
+        (
+            Outgoing {
+                tx: Some(tx),
+                wake: self.wake.clone(),
+            },
+            rx,
+        )
     }
 
     /// Serves the page, waits for the extension and relays text until the session ends.
@@ -165,10 +214,18 @@ impl Server {
             .read_buffer_size(16 * 1024)
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
-        let mut socket = WebSocket::from_partially_read(stream, early, Role::Server, Some(config));
+        let mut stream = TcpStream::from_std(stream);
+        self.poll
+            .registry()
+            .register(&mut stream, Token(1), Interest::READABLE)?;
+        let mut connection = Connection {
+            socket: WebSocket::from_partially_read(stream, early, Role::Server, Some(config)),
+            poll: self.poll,
+            events: Events::with_capacity(4),
+        };
         let (code, result) = if !stop.load(Ordering::Acquire) && incoming(Incoming::Connected) {
             relay(
-                &mut socket,
+                &mut connection,
                 &mut http,
                 queue,
                 &outgoing,
@@ -180,7 +237,7 @@ impl Server {
             (CloseCode::Normal, Ok(()))
         };
         drop(http);
-        close(socket, code);
+        close(connection.socket, code);
         result
     }
 }
@@ -206,8 +263,14 @@ fn wait(outgoing: &Receiver<String>, queue: &mut VecDeque<String>) -> bool {
     }
 }
 
+struct Connection {
+    socket: WebSocket<TcpStream>,
+    poll: Poll,
+    events: Events,
+}
+
 fn relay(
-    socket: &mut WebSocket<TcpStream>,
+    connection: &mut Connection,
     http: &mut Http,
     mut queue: VecDeque<String>,
     outgoing: &Receiver<String>,
@@ -215,10 +278,12 @@ fn relay(
     silence: Duration,
     mut incoming: impl FnMut(Incoming) -> bool,
 ) -> (CloseCode, io::Result<()>) {
+    let socket = &mut connection.socket;
     let done = (CloseCode::Normal, Ok(()));
     let mut heard = Instant::now();
     let mut drained = Instant::now();
     let mut sender_alive = true;
+    let mut watching_writes = false;
     loop {
         if stop.load(Ordering::Acquire) {
             return done;
@@ -227,13 +292,17 @@ fn relay(
         http.poll(false);
 
         let mut unflushed = false;
+        let mut write_blocked = false;
         for _ in 0..BURST {
             match socket.flush() {
                 Ok(()) => {
                     drained = Instant::now();
                     unflushed = false;
                 }
-                Err(error) if would_block(&error) => break,
+                Err(error) if would_block(&error) => {
+                    write_blocked = true;
+                    break;
+                }
                 Err(error) => return failure(error, stop),
             }
             let Some(text) = queue.pop_front() else {
@@ -249,18 +318,40 @@ fn relay(
             // On `WouldBlock` the frame stays buffered and the next flush resumes it.
             match socket.write(Message::text(text)) {
                 Ok(()) => unflushed = true,
-                Err(error) if would_block(&error) => break,
+                Err(error) if would_block(&error) => {
+                    write_blocked = true;
+                    break;
+                }
                 Err(error) => return failure(error, stop),
             }
         }
-        if unflushed {
+        if unflushed && !write_blocked {
             match socket.flush() {
                 Ok(()) => drained = Instant::now(),
-                Err(error) if would_block(&error) => {}
+                Err(error) if would_block(&error) => write_blocked = true,
                 Err(error) => return failure(error, stop),
             }
         }
+        // Always-writable sockets can wake an idle Windows relay after
+        // every read. Only subscribe to writes while a flush needs space.
+        if write_blocked != watching_writes {
+            let interest = if write_blocked {
+                Interest::READABLE | Interest::WRITABLE
+            } else {
+                Interest::READABLE
+            };
+            if let Err(error) =
+                connection
+                    .poll
+                    .registry()
+                    .reregister(socket.get_mut(), Token(1), interest)
+            {
+                return failure(Error::Io(error), stop);
+            }
+            watching_writes = write_blocked;
+        }
 
+        let mut drained_reads = false;
         for _ in 0..BURST {
             match socket.read() {
                 Ok(Message::Text(text)) => {
@@ -278,7 +369,10 @@ fn relay(
                 }
                 // Browser scripts cannot send pings, so these do not count as a heartbeat.
                 Ok(_) => {}
-                Err(error) if would_block(&error) => break,
+                Err(error) if would_block(&error) => {
+                    drained_reads = true;
+                    break;
+                }
                 Err(error) => return failure(error, stop),
             }
         }
@@ -294,9 +388,29 @@ fn relay(
             return (CloseCode::Away, Err(error));
         }
         if sender_alive {
-            sender_alive = wait(outgoing, &mut queue);
-        } else {
-            sleep(TICK);
+            let before = queue.len();
+            while queue.len() < BURST {
+                match outgoing.try_recv() {
+                    Ok(text) => queue.push_back(text),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        sender_alive = false;
+                        break;
+                    }
+                }
+            }
+            if !sender_alive || queue.len() > before {
+                continue;
+            }
+        }
+        // Drain buffered frames before waiting for another readiness edge.
+        // A channel timeout alone delays incoming messages on macOS, where
+        // the kernel can coalesce timer wakeups on a sleeping thread.
+        if drained_reads
+            && let Err(error) = connection.poll.poll(&mut connection.events, Some(TICK))
+            && error.kind() != ErrorKind::Interrupted
+        {
+            return failure(Error::Io(error), stop);
         }
     }
 }

@@ -2,7 +2,9 @@ use super::*;
 use glib::Propagation;
 use gtk::{gdk, prelude::*};
 use javascriptcore::ValueExt;
-use riff_protocol::{Geometry, Transport, external_link, is_identity_provider, is_internal};
+use riff_protocol::{
+    Geometry, Transport, external_link, is_internal, is_sign_in_page, is_sign_in_popup,
+};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use webkit2gtk::SettingsExt as _;
@@ -140,7 +142,16 @@ fn build_view(economy: bool, rule: QualityRule, theme: Theme) -> Result<WebView>
         });
     });
     web.connect_decide_policy(decide);
-    web.connect_create(|_, _| None);
+    // Deezer opens Google with window.open(). WebKit sends that request to
+    // "create" without necessarily issuing a NewWindowAction policy event.
+    web.connect_create(|web, action| {
+        let url = action.request().and_then(|r| r.uri()).unwrap_or_default();
+        let sign_in = web.uri().is_some_and(|uri| is_sign_in_page(&uri));
+        if is_sign_in_popup(sign_in, &url) {
+            emit(Event::Browser);
+        }
+        None
+    });
     Ok(web)
 }
 
@@ -154,16 +165,18 @@ fn decide(web: &WebView, decision: &PolicyDecision, kind: PolicyDecisionType) ->
     else {
         return false;
     };
-    let Some(raw) = action.request().and_then(|request| request.uri()) else {
-        decision.ignore();
-        return true;
-    };
+    let raw = action
+        .request()
+        .and_then(|request| request.uri())
+        .unwrap_or_default();
     let url = raw.as_str();
     if kind == PolicyDecisionType::NavigationAction && (is_internal(url) || url == "about:blank") {
         return false;
     }
     decision.ignore();
-    if is_identity_provider(url) {
+    let sign_in = kind == PolicyDecisionType::NewWindowAction
+        && web.uri().is_some_and(|uri| is_sign_in_page(&uri));
+    if is_sign_in_popup(sign_in, url) {
         emit(Event::Browser);
     } else if action.is_user_gesture() {
         if is_internal(url) {

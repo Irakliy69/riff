@@ -151,6 +151,9 @@ pub enum ChoiceStatus {
 #[serde(default)]
 pub struct AudioOptions {
     pub quality: StreamQuality,
+    /// An explicit click can repeat the current choice. Ordinary queue
+    /// changes and playback snapshots must never trigger another attempt.
+    pub quality_request: u32,
     /// Only Riff-selected Deezer ids, never the contents of the library.
     pub current: u64,
     pub next: u64,
@@ -429,6 +432,19 @@ pub fn is_internal(raw: &str) -> bool {
     })
 }
 
+pub fn is_sign_in_page(raw: &str) -> bool {
+    https(raw).is_some_and(|url| {
+        url.domain() == Some("account.deezer.com")
+            && url.path().trim_end_matches('/').ends_with("/login")
+    })
+}
+
+/// Deezer may request a blank popup first and redirect it to a provider
+/// later. Offer the native browser flow without forwarding the popup URL.
+pub fn is_sign_in_popup(sign_in_page: bool, target: &str) -> bool {
+    is_identity_provider(target) || sign_in_page && matches!(target, "" | "about:blank")
+}
+
 /// Authentication links are never exported from the webview. A browser login
 /// starts at a fixed public URL with the browser's own cookies and OAuth state.
 pub fn is_identity_provider(raw: &str) -> bool {
@@ -522,6 +538,34 @@ pub fn is_resume_url(raw: &str) -> bool {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn provider_popups_only_offer_the_fixed_sign_in_flow() {
+        assert!(is_sign_in_page(LOGIN));
+        assert!(is_sign_in_page(
+            "https://account.deezer.com/ru/login?lang=ru"
+        ));
+        assert!(!is_sign_in_page("https://account.deezer.com/en/help"));
+        assert!(!is_sign_in_page(
+            "https://account.deezer.com.example.org/en/login/"
+        ));
+        assert!(!is_sign_in_page(HOME));
+        for popup in ["", "about:blank"] {
+            assert!(is_sign_in_popup(true, popup));
+            assert!(!is_sign_in_popup(false, popup));
+        }
+        for account in [false, true] {
+            assert!(is_sign_in_popup(account, "https://accounts.google.com/"));
+            for popup in [
+                "https://example.org",
+                "https://accounts.google.com.example.org/",
+                "about:config",
+                HOME,
+            ] {
+                assert!(!is_sign_in_popup(account, popup));
+            }
+        }
+    }
 
     #[test]
     fn restrict_navigation() {

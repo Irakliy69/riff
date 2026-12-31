@@ -49,7 +49,7 @@ function track(id) {
 const song = (id, flac) => `<!doctype html><title>Test player</title>
   ${Number(id) === 12 ? [10,12,14].map(n=>'<meta property="music:song" content="https://www.deezer.com/en/track/'+n+'">').join("") : ""}
   <script>
-    window.USER = { USER_ID: 42 };
+    window.dataLayer = [{ deezer_user_id: 42 }];
     window.dzPlayer = { getCurrentSong: () => ({ SNG_ID: ${id}, SNG_TITLE: "Test ${id}", ART_NAME:"Riff", DURATION:12 }) };
   </script>
   <button data-testid="audio_settings_button" aria-expanded="false"
@@ -116,8 +116,8 @@ try {
       if (url.pathname === "/en/album/50") return html(song(12,silence));
       const match = url.pathname.match(/^\/en\/track\/(11|12)$/);
       if (match) return html(song(match[1], silence));
-      return html(`<title>Test Family</title><script>window.USER={USER_ID:21}</script>
-        <button data-testid="profile-selector" onclick="window.USER.USER_ID=42;this.remove()">Choose</button>`);
+      return html(`<title>Test Family</title><script>window.dataLayer=[{deezer_user_id:21}]</script>
+        <button data-testid="profile-selector" onclick="window.dataLayer.push({deezer_user_id:42});this.remove()">Choose</button>`);
     }
     return route.abort();
   });
@@ -168,6 +168,12 @@ try {
         document.querySelector("input:checked").value === kind;
     }, {expected,kind});
   }
+  // The service can change the setting outside Riff. A fresh click on
+  // the active segment should retry it without touching the transport.
+  await page.evaluate(() => { document.querySelector('input[value="standard"]').checked = true; });
+  click(987,248);
+  await page.waitForFunction(() => document.querySelector("input:checked").value === "lossless" &&
+    document.querySelector("audio").paused);
   xdo("key", "Escape");
   await delay(300);
   console.log("Testing resume.");
@@ -263,7 +269,37 @@ try {
   }, { fragment: mp4.toString("base64"), silence });
   assert.deepEqual(reports.flac, { format:"flac", blocked:false, state:"playing", paused:false });
   assert.deepEqual(reports.untyped, { format:"unknown", blocked:true, state:"paused", paused:true });
-  console.log("Riff Link passed: pairing, profile choice, focus, FLAC, MP4, strict mode, volume, pause/resume, queue and favorites.");
+  console.log("Checking the saved preference on a different Family profile.");
+  await page.evaluate(() => {
+    window.dataLayer.push({ deezer_user_id: 57 });
+    document.querySelector('input[value="standard"]').checked = true;
+  });
+  await page.waitForFunction(() => document.querySelector("input:checked").value === "lossless");
+  assert.equal(await page.evaluate(() => window.__riff("snapshot").profile_id),57);
+  console.log("Recovering a separate-window login from the native account sheet.");
+  await page.goto("https://account.deezer.com/en/login/");
+  await delay(800);
+  const other = await browser.newPage();
+  await other.goto("https://www.deezer.com/en/");
+  await other.click("button");
+  assert.equal(await other.evaluate(() => typeof window.__riff), "undefined");
+  assert.equal(page.url(), "https://account.deezer.com/en/login/");
+  const height = Number(xdo("getwindowgeometry","--shell",win).match(/HEIGHT=(\d+)/)[1]);
+  xdo("windowactivate","--sync",win);
+  click(width-85,36);
+  await delay(400);
+  click(Math.floor(width/2),Math.floor(height/2)+50);
+  await page.waitForURL("https://www.deezer.com/en/");
+  await page.waitForFunction(() => typeof window.__riff === "function");
+  await delay(2600);
+  assert.notEqual(active(),"Riff");
+  assert.equal(await page.evaluate(() => window.__riff("snapshot").signed_in),null);
+  await page.click("button");
+  await until("focus after a separate-window login", () => active() === "Riff");
+  assert.equal(await page.evaluate(() => window.__riff("snapshot").profile_id),42);
+  assert.equal(await other.evaluate(() => typeof window.__riff), "undefined");
+  assert.deepEqual((await history()).map(t=>t.id), [14,12,11]);
+  console.log("Riff Link passed: pairing, profile switch, focus, login recovery, sound quality, FLAC, MP4, strict mode, volume, pause/resume, queue and favorites.");
 } catch (error) {
   // A failed navigation can include the one-use URL in a Playwright diagnostic.
   console.error(error.stack.replace(/[0-9a-f]{64}/gi, "[redacted]"));

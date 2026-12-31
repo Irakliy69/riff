@@ -17,7 +17,7 @@ function createRiffQualitySelector() {
   const EVENTS = ["pointerdown", "keydown"];
 
   let state = "idle";
-  let session = null; // What `state` describes: { preference, profile, away, retry }.
+  let session = null; // What `state` describes: { preference, profile, request, away, retry }.
   let run = null;     // Work in progress: { ticks, opens, chosen, stable, absent }.
   let timer;
   let owned = 0;      // Menu opened by Riff: 1 requested, 2 seen open. 0 is the user's.
@@ -148,7 +148,7 @@ function createRiffQualitySelector() {
   }
 
   return {
-    configure(preference, signedIn, profileId) {
+    configure(preference, signedIn, profileId, request = 0) {
       const profile = profileId ?? null;
       if (!Object.prototype.hasOwnProperty.call(KINDS, preference) || signedIn !== true) {
         // An unknown account may be a rerender: keep a result for the same profile.
@@ -171,12 +171,19 @@ function createRiffQualitySelector() {
         !session.away && session.profile === null); // An ID may load later.
       if (!same) {
         if (run) finish("idle");
-        session = { preference, profile, away: false, retry: false };
+        session = { preference, profile, request, away: false, retry: false };
         for (const name of EVENTS) document.addEventListener(name, onUser, true);
         return start();
       }
       session.profile ??= profile;
       session.away = false;
+      if (request !== session.request) {
+        session.request = request;
+        if (!run) {
+          session.retry = false;
+          return start();
+        }
+      }
       if (run) return;
       const { button, menu } = panel();
       if (menu && !owned) { // Follow a later change made by the user, without undoing it.

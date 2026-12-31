@@ -2,6 +2,7 @@
 // cookies, downloads, general tab enumeration, history, debugger or storage.
 "use strict";
 const LOGIN = "https://account.deezer.com/en/login/";
+const HOME = "https://www.deezer.com/en/";
 const PLAYER = new Set(["https://www.deezer.com","https://deezer.com"]);
 const QUALITIES = new Set(["service", "standard", "high", "flac"]);
 const ORIGIN = chrome.runtime.getURL("");
@@ -21,7 +22,7 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply) => {
   if (!sender.tab || sender.frameId !== 0 || url.hostname !== "127.0.0.1" ||
       url.protocol !== "http:" || url.pathname !== "/riff/connect" ||
       Number(url.port) < 1024 || url.username || url.password || url.search ||
-      !["connect", "connect-v2", "connect-v3"].includes(message?.type) ||
+      !["connect", "connect-v2", "connect-v3", "connect-v4"].includes(message?.type) ||
       typeof message.token !== "string" || !/^[a-f0-9]{64}$/.test(message.token)) return;
   // A local site can request confirmation. Only an explicit click on our own
   // extension page below is allowed to create the connection.
@@ -42,7 +43,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply) => {
   const {port,token} = message;
   if (!Number.isInteger(port) || port < 1024 || port > 65535 ||
       typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) return;
-  start(sender.tab.id,port,token,reply);
+  start(sender.tab.id,port,token,reply,message.existing === true);
   return true;
 });
 
@@ -57,6 +58,8 @@ function send(s,payload) {
 // Anything still in flight for the previous document is stale from here on.
 function replaced(s) {
   clearTimeout(s.nearEnd);
+  clearTimeout(s.retry);
+  s.attempts = 0;
   s.quickChecks = 0;
   s.epoch++;
   s.installed = false;
@@ -162,7 +165,7 @@ async function prepare(s) {
   const epoch = s.epoch;
   try {
     const tab = await chrome.tabs.get(s.tab);
-    if (s !== live || !isPlayer(tab.url)) return;
+    if (s !== live || s.epoch !== epoch || !isPlayer(tab.url)) return;
     await chrome.scripting.executeScript({
       target:{tabId:s.tab},world:"MAIN",files:["player.js"],injectImmediately:true
     });
@@ -170,7 +173,16 @@ async function prepare(s) {
     s.installed = true;
     await invoke(s,"configure");
     await sample(s);
-  } catch { if (s.epoch === epoch) s.installed = false; }
+  } catch {
+    if (s !== live || s.epoch !== epoch) return;
+    s.installed = false;
+    // A renderer swap can reject injection even after a "complete" event.
+    // Retry only this document in the approved tab, with a bounded delay.
+    clearTimeout(s.retry);
+    if (++s.attempts <= 3) s.retry = setTimeout(() => {
+      if (s.epoch === epoch && !s.installed) install(s);
+    }, 1000 * s.attempts);
+  }
 }
 
 async function sample(s) {
@@ -227,11 +239,42 @@ function stop(s) {
   if (live !== s) return;
   clearInterval(s.timer);
   clearTimeout(s.nearEnd);
+  clearTimeout(s.retry);
   // Release the theme and quality rules on disconnect. The tab stays open.
   if (s.installed) invoke(s,"disconnect");
   live = null;
   s.ws.close();
   chrome.action.setBadgeText({text:""}).catch(()=>{});
+}
+
+async function show(s) {
+  const tab = await chrome.tabs.update(s.tab,{active:true});
+  if (s === live) await chrome.windows.update(tab.windowId,{focused:true});
+}
+
+// Only an explicit request in Riff can leave a stalled sign-in page. Google
+// may have finished in a different window. Open the service in the original
+// tab, without looking at any other tab or accessing browser credentials.
+async function checkLogin(s) {
+  if (s.ready || s.checking) return;
+  s.checking = true;
+  const epoch = s.epoch;
+  try {
+    const tab = await chrome.tabs.get(s.tab);
+    if (s !== live || s.epoch !== epoch || s.ready) return;
+    if (isPlayer(tab.url)) {
+      if (!s.installed) await install(s);
+      const state = await invoke(s,"snapshot");
+      if (s !== live || s.epoch !== epoch || s.ready) return;
+      // An unknown state can be a Family chooser. Never navigate over it.
+      if (state?.signed_in !== false) {
+        await show(s);
+        return;
+      }
+    }
+    await navigate(s,HOME);
+    if (s === live && !s.ready) await show(s);
+  } finally { s.checking = false; }
 }
 
 async function command(s,body) {
@@ -240,8 +283,9 @@ async function command(s,body) {
   try {cmd = JSON.parse(body);} catch {return;}
   if (cmd === "Quit") {stop(s);return;}
   if (cmd === "Show") {
-    const tab = await chrome.tabs.update(s.tab,{active:true});
-    await chrome.windows.update(tab.windowId,{focused:true});
+    await show(s);
+  } else if (cmd === "CheckLogin") {
+    await checkLogin(s);
   } else if (cmd === "Login") {
     awaitSignIn(s);
     await navigate(s,LOGIN);
@@ -266,6 +310,7 @@ async function command(s,body) {
       const bounded = (x, max) => Number.isSafeInteger(x) && x >= 0 && x <= max;
       s.audio = {
         quality,
+        quality_request: bounded(cmd.Audio.quality_request, 0xffffffff) ? cmd.Audio.quality_request : 0,
         current: bounded(current, Number.MAX_SAFE_INTEGER) ? current : 0,
         album: bounded(album, Number.MAX_SAFE_INTEGER) ? album : 0,
         title_key: bounded(title_key, 0xffffffff) ? title_key : null,
@@ -281,7 +326,7 @@ async function command(s,body) {
   }
 }
 
-function start(tab,port,token,reply) {
+function start(tab,port,token,reply,existing) {
   const ws = new WebSocket("ws://127.0.0.1:"+port+"/riff/socket/"+token);
   const s = {tab,ws,mode:"observe",theme:"graphite",audio:null,save:true,installed:false,epoch:0};
   awaitSignIn(s);
@@ -300,7 +345,7 @@ function start(tab,port,token,reply) {
       if (++ticks % 15 === 0) send(s,"Heartbeat");
       if (s.installed) sample(s);
     },1000);
-    try { await navigate(s,LOGIN); }
+    try { await navigate(s,existing ? HOME : LOGIN); }
     catch { stop(s); }
   };
   ws.onmessage=e=>command(s,e.data).catch(()=>{});

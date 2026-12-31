@@ -130,6 +130,22 @@ test("service, unknown and signed-out states never touch the page", () => {
   assert.equal(t.button.clicks, 0);
 });
 
+test("only an explicit repeat can retry an ignored choice and a double click is coalesced", () => {
+  const t = page({works:false});
+  t.api.configure("high",true,7,1);
+  t.api.configure("high",true,7,2);
+  t.run(12000);
+  assert.equal(t.api.status(),"manual");
+  assert.equal(t.picks,1);
+  t.api.configure("high",true,7,2);
+  t.run(12000);
+  assert.equal(t.picks,1);
+  t.api.configure("high",true,7,3);
+  t.run(12000);
+  assert.equal(t.picks,2);
+  assert.equal(t.api.status(),"manual");
+});
+
 test("a checked option is matched without selecting it, and focus returns", () => {
   const t = page();
   const link = el("a", { href: "/album/1" });

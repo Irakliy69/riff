@@ -86,6 +86,19 @@
     const path = element?.getAttribute("href") || "";
     return numeric(path.split("/"+kind+"/")[1]?.split(/[/?#]/)[0]);
   };
+  // Current Deezer pages may omit USER. Inspect only the public numeric
+  // profile marker, newest first. A guest marker supersedes any older ID.
+  function profileMarker() {
+    const layer = window.dataLayer;
+    if (!Array.isArray(layer)) return;
+    const end = layer.length;
+    for (let i = end - 1; i >= Math.max(0, end - 128); --i) {
+      const id = layer[i]?.deezer_user_id;
+      if (id !== undefined) return id;
+    }
+  }
+  const profileNumber = value => typeof value === "number" ||
+    typeof value === "string" && /^[0-9]{1,16}$/.test(value) ? numeric(value) : null;
   let family = null;
   function account() {
     // Only the numeric profile ID is relevant. Never inspect a login input,
@@ -97,18 +110,21 @@
       return { signed_in: null, profile_id: null };
     }
     const login = find('a[href*="account.deezer.com/"][href*="/login"],[data-testid="login-button"]');
-    if (visible(login)) {
+    if (visible(login) || visible(find('a[href$="/login"],a[href$="/login/"],a[href*="/login?"],[data-testid="signup-button"]'))) {
       family = null;
       return { signed_in:false, profile_id:null };
     }
     const user = safe(() => window.USER?.USER_ID);
-    const visitor = user != null && !numeric(user); // A present but empty ID is not an account.
     const own = find('.sidebar-user a[href*="/profile/"],[data-testid="user-menu"] a[href*="/profile/"],a[data-testid="profile-link"]');
+    const linked = idFromLink(own,"profile");
+    const marker = user ?? safe(profileMarker);
+    const initial = profileNumber(marker);
+    // A visible personal link may update before a guest marker on a SPA
+    // navigation. A generic avatar or someone else's profile never suffices.
+    const visitor = marker !== undefined && !initial && !(user == null && linked && visible(own));
     // The initial USER object can outlive a Family switch within the same page.
     // A closed menu can keep its profile link in the DOM. Keep a previously
     // confirmed Family choice when the menu disappears entirely, too.
-    const linked = idFromLink(own,"profile");
-    const initial = numeric(user);
     if (visitor || family?.initial !== initial) family = null;
     if (linked && !visitor && (visible(own) || linked !== initial && initial)) {
       family = { initial, id:linked };
@@ -500,7 +516,7 @@
         const { signed_in, profile_id } = account();
         const sameProfile = options?.profile === undefined || options.profile === profile_id;
         const settling = signed_in == null || options?.settling && sameProfile && signed_in === true;
-        selector.configure(preferred, !settling && sameProfile ? signed_in : null, profile_id);
+        selector.configure(preferred, !settling && sameProfile ? signed_in : null, profile_id, options?.quality_request);
         // A transient rerender must not reset the gain or forget the choice.
         // No new selection is allowed until the same profile is confirmed.
         if (settling) {

@@ -245,7 +245,7 @@ impl Views {
                 "Выбрано в Deezer. Качество может измениться со следующего трека."
             }
             ChoiceStatus::Unavailable => "Этот вариант недоступен для текущего профиля Deezer.",
-            ChoiceStatus::Manual => "Проверьте выбор в меню звука Deezer.",
+            ChoiceStatus::Manual => "Нажмите на качество ещё раз или проверьте его в Deezer.",
         };
         self.panel().set_quality_status(text.into());
     }
@@ -442,7 +442,7 @@ impl Views {
             }
             Prompt::Browser => (
                 "Вход в обычном браузере".to_string(),
-                "Откройте Deezer через Riff Link и войдите через Google. Для музыки оставьте вкладку открытой. Пароль остаётся в браузере.".to_string(),
+                "Продолжите вход на сайте Deezer в Chrome или Edge с Riff Link. После входа оставьте вкладку открытой для музыки.".to_string(),
                 "Открыть браузер",
                 "Отмена",
             ),

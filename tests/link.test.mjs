@@ -98,6 +98,7 @@ function browser() {
       async executeScript({ files, func, args }) {
         const page = state.page;
         if (!visibleUrl()) throw new Error("Cannot access this page");
+        if (files && state.failures > 0) { state.failures--; throw new Error("Renderer unavailable"); }
         if (state.gate) await state.gate;
         if (page !== state.page) throw new Error("Frame was removed");
         if (files) { runInContext(player, page.context); return [{ result: null }]; }
@@ -215,11 +216,11 @@ test("a loopback page can only ask; just our pairing page can connect", async ()
   assert.equal(b.socket.url, "ws://127.0.0.1:" + PORT + "/riff/socket/" + TOKEN);
 });
 
-test("the pairing page needs one trusted click and hides its token", async () => {
+for (const existing of [false,true]) test("pairing needs one trusted click, existing session: " + existing, async () => {
   const sent = [];
-  let click;
+  const control = () => ({ addEventListener(name, fn) { this.click = fn; } });
   const nodes = {
-    "#confirm": { addEventListener(name, fn) { click = fn; } }, "#message": {},
+    "#confirm": control(), "#existing": control(), "#message": {},
   };
   let address = "";
   runInNewContext(pair, {
@@ -228,11 +229,92 @@ test("the pairing page needs one trusted click and hides its token", async () =>
     chrome: { runtime: { async sendMessage(m) { sent.push(plain(m)); return { ok: false }; } } },
   });
   assert.equal(address, "pair.html");
-  await click({ isTrusted: false });
+  const choice = nodes[existing ? "#existing" : "#confirm"];
+  await choice.click({ isTrusted: false });
   assert.deepEqual(sent, []);
-  await click({ isTrusted: true });
-  assert.deepEqual(sent, [{ type: "approved", port: PORT, token: TOKEN }]);
+  await choice.click({ isTrusted: true });
+  await nodes[existing ? "#confirm" : "#existing"].click({ isTrusted:true });
+  assert.deepEqual(sent, [{ type: "approved", port: PORT, token: TOKEN, existing }]);
   assert.equal(nodes["#confirm"].hidden, true);
+  assert.equal(nodes["#existing"].hidden, true);
+});
+
+test("existing session opens only the approved home tab and waits for a stable profile", async () => {
+  const b = browser();
+  b.approve({}, {existing:true});
+  b.socket.open();
+  await flush();
+  assert.deepEqual(b.state.visited, [HOME]);
+  await b.load(HOME, page => { page.context.dataLayer = [{deezer_user_id:53}]; });
+  await b.seconds(3);
+  assert.equal(b.focused(),1);
+  assert.equal(b.snapshots().at(-1).profile_id,53);
+  await b.command("CheckLogin");
+  assert.deepEqual(b.state.visited,[HOME]);
+  assert.equal(b.state.shown,0);
+});
+
+test("CheckLogin can recover a separate window without redirecting the Family chooser", async () => {
+  const b = browser();
+  await b.connect();
+  await b.command("CheckLogin");
+  assert.deepEqual(b.state.visited,[LOGIN,HOME]);
+  assert.equal(b.state.shown,1);
+  const page = await b.load(HOME, p => {
+    p.context.dataLayer = [{deezer_user_id:20}];
+    p.elements.set(CHOOSER,{});
+  });
+  await b.command("CheckLogin");
+  await b.seconds(4);
+  assert.equal(b.state.shown,2);
+  assert.deepEqual(b.state.visited,[LOGIN,HOME]);
+  assert.equal(b.focused(),0);
+  page.context.dataLayer.push({deezer_user_id:"21"});
+  page.elements.delete(CHOOSER);
+  await b.command("CheckLogin");
+  await b.seconds(4);
+  assert.equal(b.focused(),1);
+  assert.equal(b.snapshots().at(-1).profile_id,21);
+  assert.ok(b.snapshots().every(s => !s.profile_id || s.profile_id === 21));
+});
+
+test("CheckLogin refreshes a guest page but drops a check from a stale document", async () => {
+  const b = browser();
+  await b.connect();
+  await b.load(HOME,p=>p.elements.set(LOGIN_LINK,{}));
+  await b.command("CheckLogin");
+  assert.deepEqual(b.state.visited,[LOGIN,HOME]);
+  await b.load(HOME,p=>p.elements.set(LOGIN_LINK,{}));
+  let release;
+  b.state.gate = new Promise(resolve=>{ release=resolve; });
+  await b.command("CheckLogin");
+  b.state.gate = null;
+  await b.load(HOME,user(17));
+  release();
+  await b.seconds(4);
+  assert.deepEqual(b.state.visited,[LOGIN,HOME]);
+  assert.equal(b.focused(),1);
+  assert.equal(b.snapshots().at(-1).profile_id,17);
+});
+
+test("a renderer swap after the load event is retried and a permanent failure is bounded", async () => {
+  const b = browser();
+  await b.connect();
+  b.state.failures = 3;
+  await b.load(HOME,user(61));
+  await b.seconds(10);
+  assert.equal(b.snapshots().at(-1).profile_id,61);
+  await b.load(LOGIN);
+  b.state.failures = 10;
+  await b.load(HOME,user(62));
+  await b.seconds(45);
+  assert.equal(b.state.failures,6);
+  assert.equal(b.focused(),1);
+  b.state.failures = 0;
+  await b.command("CheckLogin");
+  await b.seconds(3);
+  assert.equal(b.snapshots().at(-1).profile_id,62);
+  assert.equal(b.focused(),2);
 });
 
 test("returns to Riff once, after the sign-in is stable and already reported", async () => {
@@ -587,7 +669,7 @@ test("the connection page handles old workers and disabled browser storage", asy
   assert.equal(controls["#setup"].hidden, false);
   assert.equal(controls["#extensions"].textContent, "edge://extensions");
   runtime.sendMessage = (_id, message, reply) => {
-    assert.equal(message.type, "connect-v3");
+    assert.equal(message.type, "connect-v4");
     b.events.external.emit(message, {url, tab:{id:TAB}, frameId:0}, reply);
   };
   controls["#retry"].onclick();
@@ -600,7 +682,7 @@ test("the connection page handles old workers and disabled browser storage", asy
 // One Audio message as the native side serialises it. 2472554644 is the title
 // key of "Second", the same value as in the native tests.
 const PLAN = {
-  quality: "service", current: 7, next: 8, album: 5, title_key: 2472554644,
+  quality: "service", quality_request: 0, current: 7, next: 8, album: 5, title_key: 2472554644,
   fade_ms: 0, intro_ms: 0, start_volume: 40,
 };
 const audio = (overrides = {}) => ({ Audio: { ...PLAN, ...overrides } });
@@ -731,6 +813,19 @@ test("an album row with another title is not played and falls back to the song p
   assert.deepEqual([page.site.clicked, page.opened], [[], ["https://www.deezer.com/en/track/7"]]);
 });
 
+test("reselecting a preference explicitly in Riff applies it again to the existing tab", async () => {
+  const { b, site, last } = await playingAlbum({quality:"flac",quality_request:1});
+  assert.deepEqual(site.picks,["flac"]);
+  site.checked = "standard";
+  await b.command(audio({quality:"flac",quality_request:1, next:9}));
+  await b.seconds(3);
+  assert.deepEqual(site.picks,["flac"]);
+  await b.command(audio({quality:"flac",quality_request:2, next:9}));
+  await b.seconds(4);
+  assert.deepEqual(site.picks,["flac","flac"]);
+  assert.equal(last().quality_status,"matched");
+});
+
 test("changing the preferred quality during a pause selects it once and stays paused", async () => {
   const { b, site, last } = await playingAlbum();
   assert.deepEqual([last().preferred, last().quality_status, site.opens], ["service", "idle", 0]);
@@ -779,10 +874,10 @@ for (const chooser of [true, false]) {
 }
 
 test("malformed numbers in a plan become neutral values before they reach the page", async () => {
-  const neutral = { current: 0, next: 0, album: 0, title_key: null, fade_ms: 0, intro_ms: 0, start_volume: null };
+  const neutral = { quality_request: 0, current: 0, next: 0, album: 0, title_key: null, fade_ms: 0, intro_ms: 0, start_volume: null };
   // 1e999 is valid JSON that parses to Infinity.
   const bad = ['"7"', "-1", "1.5", "9007199254740992", "1e999", "true", "null", "[7]", "{}", '"../track/9"'];
-  const large = { title_key: "4294967296", fade_ms: "6001", intro_ms: "6001", start_volume: "101" };
+  const large = { quality_request: "4294967296", title_key: "4294967296", fade_ms: "6001", intro_ms: "6001", start_volume: "101" };
   const b = await signedIn();
   const received = () => b.state.page.context.__args[4];
   for (const key of Object.keys(neutral)) {

@@ -2,14 +2,13 @@
 //! Login stays on Deezer. This module never accepts auth tokens or cookies.
 use crate::{Message, Sender, engine::PlayerEngine, settings::atomic_write};
 use anyhow::{Context, Result};
-use riff_link::{Assets, Incoming, Server};
+use riff_link::{Assets, Incoming, Outgoing, Server};
 use riff_protocol::{Command, Event, Playback, QualityRule, Theme};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc::{SyncSender, sync_channel},
 };
 
 const EXTENSION: &str = "bpaebpngddpfjelfoaongfojhoeiofbm";
@@ -67,7 +66,7 @@ enum FromExtension {
 
 pub struct Browser {
     id: u64,
-    write: SyncSender<String>,
+    write: Outgoing,
     stop: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
 }
@@ -81,7 +80,7 @@ impl Browser {
         let shutdown = stop.clone();
         let connected = Arc::new(AtomicBool::new(false));
         let online = connected.clone();
-        let (write, rx) = sync_channel(16);
+        let (write, rx) = server.channel(16);
         std::thread::Builder::new()
             .name("riff-link".into())
             .spawn(move || {
@@ -134,6 +133,10 @@ impl PlayerEngine for Browser {
     }
     fn browser(&self) -> bool {
         true
+    }
+    fn check_login(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+            && self.write.try_send(r#""CheckLogin""#.into()).is_ok()
     }
 }
 

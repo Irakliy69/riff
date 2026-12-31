@@ -44,6 +44,10 @@ pub trait PlayerEngine {
     fn browser(&self) -> bool {
         false
     }
+    /// Ask the approved browser tab to pick up a login completed elsewhere.
+    fn check_login(&self) -> bool {
+        false
+    }
 }
 
 pub struct Session {

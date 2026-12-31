@@ -1,7 +1,12 @@
 //! Windows and macOS use the web runtime supplied by the operating system.
 use super::*;
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use riff_protocol::{Geometry, Transport, external_link, is_identity_provider, is_internal};
+use riff_protocol::{
+    Geometry, Transport, external_link, is_identity_provider, is_internal, is_sign_in_page,
+    is_sign_in_popup,
+};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use tao::{
     dpi::LogicalSize,
@@ -90,6 +95,8 @@ fn create_webview(
     proxy: EventLoopProxy<Message>,
 ) -> Result<WebView> {
     let nav = proxy.clone();
+    let on_sign_in = Rc::new(Cell::new(is_sign_in_page(launch.url())));
+    let popup_source = on_sign_in.clone();
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(launch.url())
         .with_background_color((24, 22, 33, 255))
@@ -110,16 +117,17 @@ fn create_webview(
             false
         })
         .with_new_window_req_handler(move |url, _| {
-            if is_internal(&url) {
-                let _ = nav.send_event(Message::Navigate(url));
-            } else if is_identity_provider(&url) {
+            if is_sign_in_popup(popup_source.get(), &url) {
                 emit(Event::Browser);
+            } else if is_internal(&url) {
+                let _ = nav.send_event(Message::Navigate(url));
             } else if external_link(&url).is_some() {
                 emit(Event::External(url));
             }
             NewWindowResponse::Deny
         })
         .with_on_page_load_handler(move |status, url| {
+            on_sign_in.set(is_sign_in_page(&url));
             emit(page(&url));
             let _ = proxy.send_event(Message::Load(matches!(status, PageLoadEvent::Finished)));
         });

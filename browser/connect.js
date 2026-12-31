@@ -29,8 +29,8 @@
   function connect() {
     if (!globalThis.chrome?.runtime?.sendMessage) { install(); return; }
     try {
-      // Older workers cannot apply the sound preference. Offer a reload before login.
-      chrome.runtime.sendMessage(ID, { type:"connect-v3", token }, reply => {
+      // Older workers cannot recheck a completed sign-in. Offer a reload before login.
+      chrome.runtime.sendMessage(ID, { type:"connect-v4", token }, reply => {
         if (chrome.runtime.lastError || !reply?.accepted) { install(); return; }
         try { sessionStorage.removeItem("riff-pair"); } catch { /* Nothing to persist. */ }
         setup.hidden = true;
