@@ -104,11 +104,29 @@ jobs:
         run: |
           npm ci --ignore-scripts
           node_modules/.bin/playwright-core install --with-deps chromium
-          # Ubuntu restricts user namespaces for the Playwright download.
-          # Use the runner's installed Google Chrome sandbox for this test.
-          export CHROME_DEVEL_SANDBOX=/opt/google/chrome/chrome-sandbox
-          test -u "$CHROME_DEVEL_SANDBOX"
-          test -x "$CHROME_DEVEL_SANDBOX"
+          # Ubuntu 24.04 restricts user namespaces for downloaded browsers.
+          # Attach a temporary AppArmor rule to this root-owned copy only.
+          # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
+          restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r "$restriction" && $(<"$restriction") == 1 ]]; then
+            browser=$(node -p "require('playwright-core').chromium.executablePath()")
+            test -x "$browser"
+            prefix=$(sudo mktemp -d /opt/riff-test.XXXXXXXX)
+            sudo cp -R --no-preserve=ownership "$(dirname "$browser")/." "$prefix/"
+            sudo chmod -R go-w "$prefix"
+            sudo chmod 755 "$prefix"
+            export CHROMIUM="$prefix/chrome"
+            profile="$RUNNER_TEMP/riff-chromium.apparmor"
+            cat > "$profile" <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile riff-chromium "$CHROMIUM" flags=(unconfined) {
+            userns,
+          }
+          EOF
+            sudo apparmor_parser -a "$profile"
+            trap 'sudo apparmor_parser -R "$profile"' EXIT
+          fi
           npm run test:browser -- target/release/riff
       - name: Package native binaries
         run: python scripts/package.py ${{ matrix.platform }}
