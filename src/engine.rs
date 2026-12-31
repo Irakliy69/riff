@@ -43,6 +43,7 @@ pub struct Session {
     wake: Option<SyncSender<()>>,
     commands: Arc<Mutex<Outbox>>,
     id: u64,
+    browser: bool,
 }
 
 /// Keep the latest value of each slider and setting. Consecutive clicks on
@@ -59,12 +60,12 @@ impl Outbox {
             Command::Theme(_) => Some(1),
             Command::Economy(_) => Some(2),
             Command::Quality(_) => Some(3),
+            Command::Audio(_) => Some(9),
             Command::Control(Control::Seek(_)) => Some(4),
             Command::Control(Control::Volume(_)) => Some(5),
             Command::Hibernate => Some(6),
-            Command::Track(_) | Command::Login | Command::Authenticate(_) | Command::Logout => {
-                Some(8)
-            }
+            Command::Track(_) | Command::Login => Some(8),
+            Command::ConfirmLogin => Some(10),
             Command::Control(Control::Pause | Control::Play) => Some(7),
             _ => None,
         }
@@ -77,6 +78,9 @@ impl Outbox {
             self.0.retain(|c| Self::key(c) != Some(key));
             if matches!(command, Command::Show | Command::Control(Control::Play)) {
                 self.0.retain(|c| *c != Command::Hibernate);
+            }
+            if command == Command::Control(Control::Pause) {
+                self.0.retain(|c| !matches!(c, Command::Track(_)));
             }
             if self.0.len() >= Self::LIMIT
                 && let Some(i) = self.0.iter().position(|c| Self::key(c).is_none())
@@ -93,13 +97,16 @@ impl Outbox {
 }
 
 impl Session {
-    pub fn spawn(launch: &Launch, id: u64, tx: Sender) -> Result<Self> {
-        let child = helper()?.arg("--child").spawn()?;
+    pub fn spawn(launch: &Launch, id: u64, tx: Sender, browser: bool) -> Result<Self> {
+        let child = helper()?
+            .arg(if browser { "--browser" } else { "--child" })
+            .spawn()?;
         let mut session = Self {
             child,
             wake: None,
             commands: Arc::default(),
             id,
+            browser,
         };
         let mut input = session.child.stdin.take().context("missing stdin")?;
         write_frame(&mut input, launch)?;
@@ -145,6 +152,9 @@ impl Session {
     pub fn generation(&self) -> u64 {
         self.id
     }
+    pub fn browser(&self) -> bool {
+        self.browser
+    }
 }
 
 impl Drop for Session {
@@ -188,6 +198,17 @@ pub fn probe_flac() -> Result<AudioReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pause_drops_only_unstarted_tracks_and_does_not_cancel_login() {
+        let mut queue = Outbox::default();
+        queue.push(Command::Track(17));
+        queue.push(Command::Control(Control::Pause));
+        assert_eq!(queue.0, [Command::Control(Control::Pause)]);
+        queue.push(Command::Login);
+        queue.push(Command::Control(Control::Pause));
+        assert_eq!(queue.0, [Command::Login, Command::Control(Control::Pause)]);
+    }
+
     #[test]
     fn sliders_and_transport_cannot_starve_settings_or_shutdown() {
         let mut queue = Outbox::default();

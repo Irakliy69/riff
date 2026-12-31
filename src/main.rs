@@ -1,15 +1,17 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod artwork;
-mod browser;
 mod catalog;
 mod controller;
 mod desktop;
+mod dj;
+mod dj_analysis;
 mod engine;
 mod local;
 mod music;
 mod resume;
 mod settings;
+mod shortcuts;
 mod updates;
 mod views;
 
@@ -27,19 +29,22 @@ enum Message {
     Timer(i32),
     Seek(f32),
     Control(Control),
-    Media(souvlaki::MediaControlEvent),
+    Media(playwire::Event),
     Player(u64, Event),
     Ended(u64),
+    LocalChanged,
+    LocalProgress,
+    Dj(dj::Event),
     Tick,
     Memory(Option<player_memory::TreeSnapshot>),
     Update(updates::Response),
+    UpdateSource(String),
     Probe(Option<AudioReport>),
     Cover(u64, std::path::PathBuf),
     Catalog(catalog::ResultEvent),
     Music(music::Input),
     Volume(f32),
     PickerClosed,
-    Auth(String),
 }
 
 fn main() -> Result<()> {
@@ -71,13 +76,11 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    let Some(profile) = settings::Profile::open(arg.as_deref())? else {
+    let Some(profile) = settings::Profile::open()? else {
         return Ok(());
     };
     let (tx, rx) = async_channel::bounded(48);
     let mut app = controller::Controller::new(profile, tx.clone())?;
-    #[cfg(target_os = "macos")]
-    browser::install_apple_url_handler(tx.clone());
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,

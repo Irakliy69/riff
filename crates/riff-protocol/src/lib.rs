@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, BufRead, Read, Write};
 use url::Url;
 
-/// The engine and the optional browser companion use the same local, versioned script.
+/// The embedded view and the dedicated browser player use the same local script.
 pub fn player_script(rule: QualityRule, theme: Theme) -> String {
     let rule = serde_json::to_string(&rule).expect("serializable quality mode");
     include_str!("../../riff-player/src/player.js")
@@ -15,11 +15,19 @@ pub fn player_script(rule: QualityRule, theme: Theme) -> String {
             include_str!("../../riff-player/src/quality.js"),
         )
         .replace(
-            "/* THEME_STYLES */",
-            include_str!("../../riff-player/src/themes.css"),
+            "/* QUALITY_SELECTOR */",
+            include_str!("../../riff-player/src/quality-selector.js"),
         )
         .replace(
-            "/* INITIAL_THEME */",
+            "/* TRANSITION */",
+            include_str!("../../riff-player/src/transition.js"),
+        )
+        .replace(
+            r#""/* THEME_STYLES */""#,
+            &serde_json::to_string(include_str!("../../riff-player/src/themes.css")).unwrap(),
+        )
+        .replace(
+            r#""/* INITIAL_THEME */""#,
             &serde_json::to_string(&theme).unwrap(),
         )
         .replace(
@@ -31,21 +39,7 @@ pub fn player_script(rule: QualityRule, theme: Theme) -> String {
 pub const MAX_FRAME: usize = 64 * 1024;
 pub const HOME: &str = "https://www.deezer.com/en/";
 pub const LOGIN: &str = "https://account.deezer.com/en/login/";
-pub const DESKTOP_LOGIN: &str = "https://account.deezer.com/en/login/?source=electron&redirect_uri=https://www.deezer.com/desktop/login/electron/callback?source=electron";
 pub const MAX_MEDIA_MS: u32 = 24 * 60 * 60 * 1000;
-pub const PERSISTED_AUTH_COOKIES: &[&str] = &[
-    "arl",
-    "jwt",
-    "jwt-Deezer",
-    "refresh-token",
-    "refresh-token-Deezer",
-    "account_id",
-    "familyUserId",
-];
-
-pub fn autolog_url(arl: &str) -> String {
-    format!("https://account.deezer.com/autolog/?arl={arl}&appName=deezer&path=%2F")
-}
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Geometry {
@@ -78,8 +72,11 @@ impl Geometry {
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
+    #[serde(alias = "deezer")]
     Graphite,
+    #[serde(alias = "apple")]
     Covers,
+    Spotify,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,26 +86,23 @@ pub struct Launch {
     pub economy: bool,
     pub hidden: bool,
     pub resume: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arl: Option<String>,
     #[serde(default)]
     pub quality: QualityRule,
+    #[serde(default)]
+    pub audio: AudioOptions,
     #[serde(default)]
     pub theme: Theme,
 }
 
 impl Launch {
-    pub fn initial_url(&self) -> String {
-        if let Some(arl) = self.arl.as_deref().and_then(parse_arl) {
-            autolog_url(&arl)
-        } else if self.login {
-            LOGIN.to_owned()
+    pub fn url(&self) -> &str {
+        if self.login {
+            LOGIN
         } else {
             self.resume
                 .as_deref()
                 .filter(|s| is_resume_url(s))
                 .unwrap_or(HOME)
-                .to_owned()
         }
     }
 }
@@ -129,6 +123,73 @@ pub enum QualityRule {
     Strict,
     Known,
     Observe,
+}
+
+/// A selection in the service's Audio menu. Only Format identifies a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamQuality {
+    #[default]
+    Service,
+    Standard,
+    High,
+    Flac,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ChoiceStatus {
+    #[default]
+    Idle,
+    Pending,
+    Matched,
+    Unavailable,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AudioOptions {
+    pub quality: StreamQuality,
+    /// An explicit click can repeat the current choice. Ordinary queue
+    /// changes and playback snapshots must never trigger another attempt.
+    pub quality_request: u32,
+    /// Only Riff-selected Deezer ids, never the contents of the library.
+    pub current: u64,
+    pub next: u64,
+    /// Keep a normal album in its native Deezer context when possible.
+    pub album: u64,
+    /// Check that the numbered row still has the expected title after sorting.
+    pub title_key: Option<u32>,
+    pub fade_ms: u16,
+    pub intro_ms: u16,
+    pub start_volume: Option<u8>,
+}
+
+impl AudioOptions {
+    /// Same 31-based checksum over UTF-16 as the web player. This only
+    /// rejects mismatches. Selecting a song always requires its Deezer ID.
+    pub fn title_key(title: &str) -> Option<u32> {
+        let title = title.trim();
+        (!title.is_empty()).then(|| {
+            title.encode_utf16().fold(0u32, |acc, unit| {
+                acc.wrapping_mul(31).wrapping_add(u32::from(unit))
+            })
+        })
+    }
+
+    pub fn selection_url(self, id: u64) -> Option<String> {
+        const SAFE: std::ops::RangeInclusive<u64> = 1..=9_007_199_254_740_991;
+        if !SAFE.contains(&id) {
+            return None;
+        }
+        let target = if self.current == id && SAFE.contains(&self.album) {
+            format!("album/{}", self.album)
+        } else {
+            format!("track/{id}")
+        };
+        Some(format!("https://www.deezer.com/en/{target}"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -206,7 +267,7 @@ pub struct Playback {
     pub track_id: Option<u64>,
     pub profile_id: Option<u64>,
     pub signed_in: Option<bool>,
-    pub choose_profile: bool,
+    pub choosing: bool,
     pub ended: bool,
     pub state: Transport,
     pub title: String,
@@ -219,6 +280,9 @@ pub struct Playback {
     pub favorite: Option<bool>,
     pub seekable: bool,
     pub format: Format,
+    pub preferred: StreamQuality,
+    pub quality_status: ChoiceStatus,
+    pub handoff_from: Option<u64>,
     pub blocked: bool,
 }
 
@@ -282,11 +346,11 @@ pub enum Command {
     Hibernate,
     Economy(bool),
     Quality(QualityRule),
+    Audio(AudioOptions),
     Theme(Theme),
     Track(u64),
     Login,
-    Authenticate(String),
-    Logout,
+    ConfirmLogin,
     Control(Control),
 }
 
@@ -299,6 +363,10 @@ pub enum Event {
     Sound,
     Mini,
     Browser,
+    SigningIn,
+    CheckingAccount,
+    ChooseProfile,
+    BrowserFailed(BrowserFailure),
     External(String),
     Exit,
     Geometry(Geometry),
@@ -307,14 +375,21 @@ pub enum Event {
     Page {
         player: bool,
         resume: Option<String>,
-        #[serde(default)]
-        login_form: bool,
-        #[serde(default)]
-        account_prompt: bool,
     },
     Failed,
     Crashed,
     Hibernating,
+}
+
+/// Never put browser output, addresses or credentials in an error message.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum BrowserFailure {
+    Missing,
+    Busy,
+    SignedOut,
+    PageUnavailable,
+    Unavailable,
+    TimedOut,
 }
 
 pub fn write_frame<W: Write, T: Serialize>(out: &mut W, value: &T) -> io::Result<()> {
@@ -362,145 +437,29 @@ fn https(raw: &str) -> Option<Url> {
 }
 
 pub fn is_player_url(raw: &str) -> bool {
-    https(raw).is_some_and(|url| {
-        matches!(url.domain(), Some("www.deezer.com" | "deezer.com"))
-            && !url.path().starts_with("/autolog/")
-            && url.path() != "/autolog"
-    })
-}
-
-fn is_account_segment(path: &str, target: &str) -> bool {
-    let trimmed = path.trim_matches('/');
-    trimmed == target || trimmed.ends_with(&format!("/{target}"))
-}
-
-pub fn is_account_login_url(raw: &str) -> bool {
-    https(raw).is_some_and(|url| {
-        url.domain() == Some("account.deezer.com")
-            && (is_account_segment(url.path(), "login") || is_account_segment(url.path(), "signup"))
-    })
-}
-
-pub fn is_account_prompt_url(raw: &str) -> bool {
-    https(raw).is_some_and(|url| {
-        if url.domain() != Some("account.deezer.com") {
-            return false;
-        }
-        let path = url.path();
-        !is_account_segment(path, "autolog")
-            && !path.contains("/autolog/")
-            && !is_account_segment(path, "login")
-            && !is_account_segment(path, "signup")
-    })
-}
-
-pub fn redact_url_for_log(raw: &str) -> String {
-    if raw == "about:blank" {
-        return "about:blank".into();
-    }
-    let Ok(url) = Url::parse(raw) else {
-        return "<invalid-url>".into();
-    };
-    let host = url.host_str().unwrap_or("");
-    let path = if url.path().contains("autolog") {
-        "/autolog/[redacted]"
-    } else {
-        url.path()
-    };
-    format!("{}://{host}{path}", url.scheme())
-}
-
-/// Append a bounded, privacy-safe diagnostic line to `~/.cache/riff/riff.log` (never log tokens).
-pub fn diag_log(scope: &str, message: &str) {
-    use std::fs::{self, OpenOptions};
-    let Some(dir) = dirs::cache_dir().map(|d| d.join("riff")) else {
-        return;
-    };
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = dir.join("riff.log");
-    if fs::metadata(&path).is_ok_and(|m| m.len() > 128 * 1024) {
-        let _ = fs::rename(&path, dir.join("riff.prev.log"));
-    }
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let Ok(mut file) = options.open(&path) else {
-        return;
-    };
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let clean: String = message
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(512)
-        .collect();
-    let _ = writeln!(file, "{ts} [{scope}] {clean}");
+    https(raw).is_some_and(|url| matches!(url.domain(), Some("www.deezer.com" | "deezer.com")))
 }
 
 pub fn is_internal(raw: &str) -> bool {
     https(raw).is_some_and(|url| {
         matches!(
             url.domain(),
-            Some("www.deezer.com" | "deezer.com" | "account.deezer.com" | "connect.deezer.com")
+            Some("www.deezer.com" | "deezer.com" | "account.deezer.com")
         )
     })
 }
 
-fn is_valid_token(s: &str) -> bool {
-    ((32..=512).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        || ((64..=512).contains(&s.len())
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+pub fn is_sign_in_page(raw: &str) -> bool {
+    https(raw).is_some_and(|url| {
+        url.domain() == Some("account.deezer.com")
+            && url.path().trim_end_matches('/').ends_with("/login")
+    })
 }
 
-/// Extract a validated Deezer session token from an official `deezer://autolog/<token>`
-/// callback URL, an `arl=<token>` cookie snippet, or a raw ARL cookie string.
-pub fn parse_arl(raw: &str) -> Option<String> {
-    if raw.len() > 2048 {
-        return None;
-    }
-    let trimmed = raw.trim().trim_matches(['"', '\'']).trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-        return None;
-    }
-    if let Ok(url) = Url::parse(trimmed)
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-    {
-        let token = match (url.scheme(), url.host_str()) {
-            ("deezer", Some("autolog")) => Some(url.path().trim_matches('/')),
-            ("deezer" | "https", Some("www.deezer.com" | "deezer.com")) => url
-                .path()
-                .strip_prefix("/autolog/")
-                .map(|rest| rest.trim_matches('/')),
-            _ => None,
-        };
-        return token
-            .filter(|s| !s.contains('/') && is_valid_token(s))
-            .map(str::to_owned);
-    }
-    if let Some(rest) = trimmed
-        .get(..4)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("arl="))
-        .and_then(|_| trimmed.get(4..))
-    {
-        let value = rest
-            .split([';', ' ', '\t'])
-            .next()
-            .unwrap_or_default()
-            .trim_matches(['"', '\'']);
-        return is_valid_token(value).then(|| value.to_owned());
-    }
-    is_valid_token(trimmed).then(|| trimmed.to_owned())
+/// Deezer may request a blank popup first and redirect it to a provider
+/// later. Offer the native browser flow without forwarding the popup URL.
+pub fn is_sign_in_popup(sign_in_page: bool, target: &str) -> bool {
+    is_identity_provider(target) || sign_in_page && matches!(target, "" | "about:blank")
 }
 
 /// Authentication links are never exported from the webview. A browser login
@@ -598,31 +557,37 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn provider_popups_only_offer_the_fixed_sign_in_flow() {
+        assert!(is_sign_in_page(LOGIN));
+        assert!(is_sign_in_page(
+            "https://account.deezer.com/ru/login?lang=ru"
+        ));
+        assert!(!is_sign_in_page("https://account.deezer.com/en/help"));
+        assert!(!is_sign_in_page(
+            "https://account.deezer.com.example.org/en/login/"
+        ));
+        assert!(!is_sign_in_page(HOME));
+        for popup in ["", "about:blank"] {
+            assert!(is_sign_in_popup(true, popup));
+            assert!(!is_sign_in_popup(false, popup));
+        }
+        for account in [false, true] {
+            assert!(is_sign_in_popup(account, "https://accounts.google.com/"));
+            for popup in [
+                "https://example.org",
+                "https://accounts.google.com.example.org/",
+                "about:config",
+                HOME,
+            ] {
+                assert!(!is_sign_in_popup(account, popup));
+            }
+        }
+    }
+
+    #[test]
     fn restrict_navigation() {
         assert!(is_internal(LOGIN));
-        assert!(is_internal(DESKTOP_LOGIN));
-        assert!(is_internal(&autolog_url(
-            "0123456789abcdef0123456789abcdef"
-        )));
-        assert!(is_internal("https://connect.deezer.com/oauth/auth.php"));
         assert!(is_player_url(HOME));
-        assert!(!is_player_url(
-            "https://www.deezer.com/autolog/0123456789abcdef0123456789abcdef"
-        ));
-        assert!(is_account_login_url(LOGIN));
-        assert!(is_account_login_url(
-            "https://account.deezer.com/en-us/login/?redirect_uri=%2F"
-        ));
-        assert!(!is_account_login_url(&autolog_url(
-            "0123456789abcdef0123456789abcdef"
-        )));
-        assert!(!is_account_prompt_url(&autolog_url(
-            "0123456789abcdef0123456789abcdef"
-        )));
-        assert!(!is_account_prompt_url(LOGIN));
-        assert!(is_account_prompt_url(
-            "https://account.deezer.com/en/profile"
-        ));
         assert!(!is_player_url(LOGIN));
         for uri in [
             "https://www.deezer.com.example.org",
@@ -715,44 +680,5 @@ mod tests {
         assert!(read_frame::<_, Command>(&mut input).is_err());
         assert_eq!(input.position(), (MAX_FRAME + 1) as u64);
         assert!(write_frame(&mut vec![], &"x".repeat(MAX_FRAME)).is_err());
-    }
-
-    #[test]
-    fn parse_autolog_links_and_arl_tokens() {
-        let hex192 = "a9f0".repeat(48);
-        assert_eq!(parse_arl(&hex192).as_deref(), Some(hex192.as_str()));
-        assert_eq!(
-            parse_arl(&format!("  \"{hex192}\" \n")).as_deref(),
-            Some(hex192.as_str())
-        );
-        assert_eq!(
-            parse_arl(&format!("arl={hex192}; Domain=.deezer.com; Path=/")).as_deref(),
-            Some(hex192.as_str())
-        );
-        let short = "0123456789abcdef0123456789abcdef";
-        assert_eq!(
-            parse_arl(&format!("deezer://autolog/{short}?source=electron")).as_deref(),
-            Some(short)
-        );
-        assert_eq!(parse_arl(short).as_deref(), Some(short));
-        assert_eq!(
-            parse_arl(&format!("deezer://www.deezer.com/autolog/{hex192}/")).as_deref(),
-            Some(hex192.as_str())
-        );
-        assert_eq!(
-            parse_arl(&format!("https://www.deezer.com/autolog/{hex192}")).as_deref(),
-            Some(hex192.as_str())
-        );
-        for bad in [
-            "",
-            "hello world",
-            "deezer://autolog/short",
-            "deezer://autolog/0123456789abcdef0123456789abcdef/extra",
-            "https://attacker.invalid/autolog/0123456789abcdef0123456789abcdef",
-            "http://www.deezer.com/autolog/0123456789abcdef0123456789abcdef",
-            "https://www.deezer.com/en/track/12345678",
-        ] {
-            assert_eq!(parse_arl(bad), None, "{bad}");
-        }
     }
 }

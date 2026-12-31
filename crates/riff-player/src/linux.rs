@@ -3,8 +3,7 @@ use glib::Propagation;
 use gtk::{gdk, prelude::*};
 use javascriptcore::ValueExt;
 use riff_protocol::{
-    Geometry, PERSISTED_AUTH_COOKIES, Transport, autolog_url, diag_log, external_link,
-    is_identity_provider, is_internal, parse_arl, redact_url_for_log,
+    Geometry, Transport, external_link, is_internal, is_sign_in_page, is_sign_in_popup,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,8 +14,7 @@ pub(super) fn run(launch: Launch) -> Result<()> {
     glib::set_prgname(Some("riff"));
     glib::set_application_name("Riff");
     gtk::init().context("GTK initialization failed")?;
-    let (tx, rx) = async_channel::bounded(12);
-    let web = build_view(launch.economy, launch.quality, launch.theme, tx.clone())?;
+    let web = build_view(launch.economy, launch.quality, launch.theme)?;
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     let initial = launch.geometry.bounded();
     window.set_title("Riff — Deezer");
@@ -35,36 +33,20 @@ pub(super) fn run(launch: Launch) -> Result<()> {
     {
         window.set_icon(icon.pixbuf().as_ref());
     }
-    let last_arl = Rc::new(RefCell::new(launch.arl.as_deref().and_then(parse_arl)));
-    let (bar, badge) = toolbar(&web, last_arl.clone());
+    let (bar, badge) = toolbar(&web);
     set_theme(&bar, launch.theme);
     window.set_titlebar(Some(&bar));
     window.add(&web);
 
-    let initial_arl = last_arl.borrow().clone();
-    let initial_url = launch.initial_url();
     let state = Rc::new(RefCell::new(Sampling::new(&launch)));
     let geometry = Rc::new(Cell::new(initial));
     observe(&window, &web, &bar, geometry.clone());
-    wire_loop(
-        &window,
-        &web,
-        &bar,
-        badge,
-        state,
-        geometry.clone(),
-        (tx, rx),
-        initial_arl.clone(),
-        initial_url.clone(),
-        last_arl,
-    )?;
+    wire_loop(&window, &web, &bar, badge, state, geometry.clone())?;
     if !launch.hidden {
         window.show_all();
         web.grab_focus();
     }
-    if initial_arl.is_none() {
-        web.load_uri(&initial_url);
-    }
+    web.load_uri(launch.url());
     emit(Event::Ready);
     gtk::main();
     emit(Event::Geometry(geometry.get()));
@@ -82,12 +64,7 @@ fn install_bridge(content: &UserContentManager, rule: QualityRule, theme: Theme)
     ));
 }
 
-fn build_view(
-    economy: bool,
-    rule: QualityRule,
-    theme: Theme,
-    commands: async_channel::Sender<Command>,
-) -> Result<WebView> {
+fn build_view(economy: bool, rule: QualityRule, theme: Theme) -> Result<WebView> {
     let dir = profile_dir()?;
     let cache = dirs::cache_dir()
         .context("missing user cache directory")?
@@ -164,100 +141,21 @@ fn build_view(
             }
         });
     });
-    web.connect_decide_policy(move |web, decision, kind| decide(web, decision, kind, &commands));
-    web.connect_create(|_, _| None);
+    web.connect_decide_policy(decide);
+    // Deezer opens Google with window.open(). WebKit sends that request to
+    // "create" without necessarily issuing a NewWindowAction policy event.
+    web.connect_create(|web, action| {
+        let url = action.request().and_then(|r| r.uri()).unwrap_or_default();
+        let sign_in = web.uri().is_some_and(|uri| is_sign_in_page(&uri));
+        if is_sign_in_popup(sign_in, &url) {
+            emit(Event::Browser);
+        }
+        None
+    });
     Ok(web)
 }
 
-async fn clear_cookies(view: &WebView) {
-    let Some(cookies) = view.web_context().and_then(|c| c.cookie_manager()) else {
-        return;
-    };
-    for uri in ["https://www.deezer.com/", "https://account.deezer.com/"] {
-        if let Ok(list) = cookies.cookies_future(uri).await {
-            for mut cookie in list {
-                let _ = cookies.delete_cookie_future(&mut cookie).await;
-            }
-        }
-    }
-}
-
-async fn apply_arl(view: &WebView, arl: &str, last_arl: &RefCell<Option<String>>) {
-    *last_arl.borrow_mut() = Some(arl.to_owned());
-    clear_cookies(view).await;
-    let Some(cookies) = view.web_context().and_then(|c| c.cookie_manager()) else {
-        return;
-    };
-    let mut cookie = soup::Cookie::new("arl", arl, ".deezer.com", "/", -1);
-    cookie.set_secure(true);
-    cookie.set_http_only(true);
-    let _ = cookies.add_cookie_future(&mut cookie).await;
-    diag_log(
-        "player",
-        &format!("apply_arl len={} -> autolog_url", arl.len()),
-    );
-}
-
-async fn persist_auth_cookies(view: &WebView, last_arl: &RefCell<Option<String>>) {
-    let Some(cookies) = view.web_context().and_then(|c| c.cookie_manager()) else {
-        return;
-    };
-    let mut has_jwt = false;
-    let mut has_arl = false;
-    let mut seen = Vec::new();
-    for uri in ["https://www.deezer.com/", "https://account.deezer.com/"] {
-        let Ok(list) = cookies.cookies_future(uri).await else {
-            continue;
-        };
-        for mut cookie in list {
-            let Some(name) = cookie.name() else { continue };
-            let name_str = name.as_str();
-            if matches!(name_str, "jwt" | "jwt-Deezer") {
-                has_jwt = true;
-            }
-            if name_str == "arl" {
-                has_arl = true;
-                if let Some(val) = cookie.value()
-                    && !val.is_empty()
-                {
-                    *last_arl.borrow_mut() = Some(val.to_string());
-                }
-            }
-            if PERSISTED_AUTH_COOKIES.contains(&name_str) {
-                if !seen.iter().any(|s: &String| s == name_str) {
-                    seen.push(name_str.to_owned());
-                }
-                if cookie.expires().is_none() {
-                    cookie.set_max_age(180 * 24 * 3600);
-                    let _ = cookies.add_cookie_future(&mut cookie).await;
-                }
-            }
-        }
-    }
-    let saved = if has_jwt && !has_arl {
-        last_arl.borrow().clone()
-    } else {
-        None
-    };
-    if let Some(arl) = saved {
-        let mut cookie = soup::Cookie::new("arl", &arl, ".deezer.com", "/", 180 * 24 * 3600);
-        cookie.set_secure(true);
-        cookie.set_http_only(true);
-        let _ = cookies.add_cookie_future(&mut cookie).await;
-        seen.push("arl(restored)".into());
-    }
-    diag_log(
-        "player",
-        &format!("player_loaded auth_cookies={seen:?} jwt={has_jwt}"),
-    );
-}
-
-fn decide(
-    web: &WebView,
-    decision: &PolicyDecision,
-    kind: PolicyDecisionType,
-    commands: &async_channel::Sender<Command>,
-) -> bool {
+fn decide(web: &WebView, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
     if kind == PolicyDecisionType::Response {
         return false;
     }
@@ -267,35 +165,18 @@ fn decide(
     else {
         return false;
     };
-    let Some(raw) = action.request().and_then(|request| request.uri()) else {
-        decision.ignore();
-        return true;
-    };
+    let raw = action
+        .request()
+        .and_then(|request| request.uri())
+        .unwrap_or_default();
     let url = raw.as_str();
-    if url
-        .get(..9)
-        .is_some_and(|p| p.eq_ignore_ascii_case("deezer://"))
-    {
-        decision.ignore();
-        if let Some(arl) = parse_arl(url) {
-            let _ = commands.try_send(Command::Authenticate(arl));
-        } else if let Some(rest) = url.get(9..) {
-            let target = format!("https://{rest}");
-            if is_internal(&target) {
-                web.load_uri(&target);
-            }
-        }
-        return true;
-    }
     if kind == PolicyDecisionType::NavigationAction && (is_internal(url) || url == "about:blank") {
         return false;
     }
     decision.ignore();
-    diag_log(
-        "player",
-        &format!("blocked_navigation uri={}", redact_url_for_log(url)),
-    );
-    if is_identity_provider(url) {
+    let sign_in = kind == PolicyDecisionType::NewWindowAction
+        && web.uri().is_some_and(|uri| is_sign_in_page(&uri));
+    if is_sign_in_popup(sign_in, url) {
         emit(Event::Browser);
     } else if action.is_user_gesture() {
         if is_internal(url) {
@@ -311,13 +192,16 @@ fn decide(
 
 fn set_theme(bar: &gtk::HeaderBar, theme: Theme) {
     let style = bar.style_context();
+    style.remove_class("covers");
+    style.remove_class("spotify");
     match theme {
-        Theme::Graphite => style.remove_class("covers"),
+        Theme::Graphite => {}
         Theme::Covers => style.add_class("covers"),
+        Theme::Spotify => style.add_class("spotify"),
     }
 }
 
-fn toolbar(web: &WebView, last_arl: Rc<RefCell<Option<String>>>) -> (gtk::HeaderBar, gtk::Button) {
+fn toolbar(web: &WebView) -> (gtk::HeaderBar, gtk::Button) {
     let bar = gtk::HeaderBar::new();
     bar.set_show_close_button(true);
     bar.set_title(Some("Riff"));
@@ -338,6 +222,9 @@ fn toolbar(web: &WebView, last_arl: Rc<RefCell<Option<String>>>) -> (gtk::Header
         #riff-bar button.audio { color: #d3aaff; font-size: 12px; font-weight: 700; }
         #riff-bar.covers button.audio { color: #ff8296; }
         #riff-bar.covers button:hover { background: #414145; }
+        #riff-bar.spotify { background: #080808; }
+        #riff-bar.spotify button.audio { color: #43df80; }
+        #riff-bar.spotify button:hover { background: #282828; }
     ") { eprintln!("Riff toolbar: {e}"); }
     if let Some(screen) = gdk::Screen::default() {
         gtk::StyleContext::add_provider_for_screen(
@@ -401,7 +288,7 @@ fn toolbar(web: &WebView, last_arl: Rc<RefCell<Option<String>>>) -> (gtk::Header
     back.set_sensitive(false);
     forward.set_sensitive(false);
     let status = badge.downgrade();
-    web.connect_load_changed(move |web, event| {
+    web.connect_load_changed(move |web, _| {
         back.set_sensitive(web.can_go_back());
         forward.set_sensitive(web.can_go_forward());
         let signed_area = web.uri().is_some_and(|s| is_player_url(&s));
@@ -409,13 +296,6 @@ fn toolbar(web: &WebView, last_arl: Rc<RefCell<Option<String>>>) -> (gtk::Header
         lyrics.set_sensitive(signed_area);
         if !signed_area && let Some(status) = status.upgrade() {
             status.set_label("Звук");
-        }
-        if event == LoadEvent::Finished && signed_area {
-            let view = web.clone();
-            let remembered = last_arl.clone();
-            glib::MainContext::default().spawn_local(async move {
-                persist_auth_cookies(&view, &remembered).await;
-            });
         }
     });
     (bar, badge)
@@ -430,7 +310,6 @@ fn observe(
     let title = bar.downgrade();
     web.connect_uri_notify(move |web| {
         let uri = web.uri().unwrap_or_default();
-        diag_log("player", &format!("uri -> {}", redact_url_for_log(&uri)));
         if let Some(bar) = title.upgrade() {
             let host = url::Url::parse(&uri)
                 .ok()
@@ -503,26 +382,34 @@ fn control(web: &WebView, action: Control) {
     }
 }
 
-fn sample(web: &WebView, script: &str, callback: impl FnOnce(Playback) + 'static) {
+fn sample(
+    web: &WebView,
+    generation: &Rc<Cell<u64>>,
+    script: &str,
+    callback: impl FnOnce(Option<Playback>) + 'static,
+) {
     let weak = web.downgrade();
+    let generation = generation.clone();
+    let id = generation.get();
     web.evaluate_javascript(script, None, None, gio::Cancellable::NONE, move |result| {
-        let mut info = result
+        let value = result
             .ok()
             .and_then(|v| v.to_json(0))
-            .and_then(|s| parse_snapshot(&s))
-            .unwrap_or_default();
-        if let Some(web) = weak.upgrade() {
-            if !web.uri().is_some_and(|uri| is_player_url(&uri)) {
-                info = Playback::default();
-            } else if !info.blocked && info.state == Transport::Unknown && web.is_playing_audio() {
+            .and_then(|s| parse_snapshot(&s));
+        if let (Some(web), Some(mut info)) = (weak.upgrade(), value)
+            && generation.get() == id
+            && web.uri().is_some_and(|uri| is_player_url(&uri))
+        {
+            if !info.blocked && info.state == Transport::Unknown && web.is_playing_audio() {
                 info.state = Transport::Playing;
             }
+            callback(Some(info));
+        } else {
+            callback(None);
         }
-        callback(info);
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn wire_loop(
     window: &gtk::Window,
     web: &WebView,
@@ -530,25 +417,18 @@ fn wire_loop(
     badge: gtk::Button,
     state: Rc<RefCell<Sampling>>,
     geometry: Rc<Cell<Geometry>>,
-    channel: (
-        async_channel::Sender<Command>,
-        async_channel::Receiver<Command>,
-    ),
-    initial_arl: Option<String>,
-    initial_url: String,
-    last_arl: Rc<RefCell<Option<String>>>,
 ) -> Result<()> {
-    let (tx, rx) = channel;
+    let (tx, rx) = async_channel::bounded(12);
     listen(move |command| tx.send_blocking(command).is_ok())?;
     let w = window.clone();
     let view = web.clone();
     let header = bar.clone();
     let s = state.clone();
+    let document = Rc::new(Cell::new(0u64));
+    let epoch = document.clone();
+    web.connect_load_changed(move |_, _| epoch.set(epoch.get().wrapping_add(1)));
+    let generation = document.clone();
     glib::MainContext::default().spawn_local(async move {
-        if let Some(arl) = initial_arl {
-            apply_arl(&view, &arl, &last_arl).await;
-            view.load_uri(&initial_url);
-        }
         while let Ok(command) = rx.recv().await {
             let update_bridge = matches!(command, Command::Quality(_) | Command::Theme(_));
             match command {
@@ -570,7 +450,10 @@ fn wire_loop(
                         settings.set_enable_webgl(!on);
                     }
                 }
-                Command::Control(action) => control(&view, action),
+                Command::Control(action) => {
+                    s.borrow_mut().on_control(action);
+                    control(&view, action);
+                }
                 Command::Track(id) => {
                     if let Some(url) = s.borrow_mut().select(id) {
                         view.load_uri(&url);
@@ -580,22 +463,11 @@ fn wire_loop(
                     s.borrow_mut().selection = None;
                     view.load_uri(riff_protocol::LOGIN);
                 }
-                Command::Authenticate(raw) => {
-                    if let Some(arl) = parse_arl(&raw) {
-                        s.borrow_mut().selection = None;
-                        apply_arl(&view, &arl, &last_arl).await;
-                        view.load_uri(&autolog_url(&arl));
-                    }
-                }
-                Command::Logout => {
-                    s.borrow_mut().selection = None;
-                    *last_arl.borrow_mut() = None;
-                    clear_cookies(&view).await;
-                    view.load_uri("about:blank");
-                }
+                Command::ConfirmLogin => (),
                 Command::Quality(rule) => {
                     s.borrow_mut().rule = rule;
                 }
+                Command::Audio(options) => s.borrow_mut().audio = options,
                 Command::Theme(theme) => {
                     s.borrow_mut().theme = theme;
                     set_theme(&header, theme);
@@ -605,9 +477,18 @@ fn wire_loop(
                         let s2 = s.clone();
                         sample(
                             &view,
-                            &snapshot_script(true, true, s.borrow().rule, s.borrow().theme),
+                            &generation,
+                            &snapshot_script(
+                                true,
+                                true,
+                                s.borrow().rule,
+                                s.borrow().theme,
+                                s.borrow().audio,
+                            ),
                             move |info| {
-                                if s2.borrow().hidden && info.state == Transport::Paused {
+                                if s2.borrow().hidden
+                                    && info.is_some_and(|p| p.state == Transport::Paused)
+                                {
                                     emit(Event::Hibernating);
                                     gtk::main_quit();
                                 }
@@ -645,15 +526,12 @@ fn wire_loop(
             if let Some(script) = script {
                 let state = state.clone();
                 let badge = badge.clone();
-                sample(&web, &script, move |info| {
+                sample(&web, &document, &script, move |info| {
                     state.borrow_mut().pending = false;
-                    if info.blocked
-                        || state.borrow().selection.is_some_and(|(id, _)| {
-                            info.track_id == Some(id) && info.state == Transport::Playing
-                        })
-                    {
-                        state.borrow_mut().selection = None;
-                    }
+                    let Some(info) = info else {
+                        return;
+                    };
+                    state.borrow_mut().observed(&info);
                     let text = if info.format == riff_protocol::Format::Unknown {
                         "Звук"
                     } else {

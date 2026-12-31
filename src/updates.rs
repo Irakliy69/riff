@@ -9,8 +9,23 @@ pub const REPOSITORY: Option<&str> = option_env!("RIFF_UPDATE_REPO");
 const INTERVAL: Duration = Duration::from_secs(6 * 3600);
 const BACKOFF: Duration = Duration::from_secs(30 * 60);
 
-pub fn configured() -> bool {
-    REPOSITORY.is_some_and(|s| player_releases::Repo::parse(s).is_ok())
+/// A distributed build always follows the repository chosen at build time.
+/// Only unbound local builds can opt into a public GitHub repository.
+pub fn repository(settings: &crate::settings::Settings) -> Option<&str> {
+    REPOSITORY
+        .or(settings.update_source.as_deref())
+        .filter(|s| player_releases::Repo::parse(s).is_ok())
+}
+
+pub fn parse_source(raw: &str) -> Result<Option<String>, player_releases::Error> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let slug = raw.strip_prefix("https://github.com/").unwrap_or(raw);
+    let slug = slug.strip_suffix('/').unwrap_or(slug);
+    player_releases::Repo::parse(slug)?;
+    Ok(Some(slug.to_owned()))
 }
 
 pub fn asset_name() -> Option<&'static str> {
@@ -60,12 +75,12 @@ impl Updater {
         enabled && !self.busy && now >= self.next
     }
 
-    pub fn check(&mut self, manual: bool, tx: &Sender) {
+    pub fn check(&mut self, manual: bool, tx: &Sender, settings: &crate::settings::Settings) {
         if self.busy {
             self.manual |= manual;
             return;
         }
-        let Some(repo) = REPOSITORY.filter(|_| configured()) else {
+        let Some(repo) = repository(settings).map(str::to_owned) else {
             return;
         };
         self.busy = true;
@@ -75,7 +90,7 @@ impl Updater {
             .name("release-check".into())
             .spawn(move || {
                 let result = player_releases::check_with_options(
-                    repo,
+                    &repo,
                     VERSION,
                     &CheckOptions::new()
                         .with_asset_template(asset_name())
@@ -113,6 +128,33 @@ pub fn should_prompt(
 mod tests {
     use super::*;
     use player_releases::{Repo, Version, parse_latest_response};
+
+    #[test]
+    fn accepts_only_public_github_paths_and_clear() {
+        for input in [" music/riff ", "https://github.com/music/riff/"] {
+            assert_eq!(parse_source(input).unwrap().as_deref(), Some("music/riff"));
+        }
+        assert_eq!(parse_source(" ").unwrap(), None);
+        for invalid in [
+            "https://github.com.evil/riff",
+            "http://github.com/music/riff",
+            "music/..",
+            "music/riff/releases",
+            "music/riff?x",
+            "x:y/riff",
+        ] {
+            assert!(parse_source(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn distribution_builds_keep_the_compiled_source() {
+        let settings = crate::settings::Settings {
+            update_source: Some("example/custom".into()),
+            ..Default::default()
+        };
+        assert_eq!(repository(&settings), REPOSITORY.or(Some("example/custom")));
+    }
 
     #[test]
     fn check_is_bounded_and_backoff_is_shorter_than_normal_interval() {

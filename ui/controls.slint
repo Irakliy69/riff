@@ -1,33 +1,38 @@
 // Shared by the main window, mini player and native prompts.
 export global Colors {
-    in-out property <bool> covers;
+    // Stable layout identifiers. Older Graphite and Covers settings map to 0 and 1.
+    in-out property <int> theme;
+    out property <bool> deezer: theme == 0;
+    out property <bool> apple: theme == 1;
+    out property <bool> spotify: theme == 2;
     in-out property <bool> reduced-motion;
-    out property <color> base: covers ? #18181a : #18181b;
-    out property <color> surface: covers ? #212123 : #101012;
-    out property <color> raised: covers ? #333336 : #29292e;
-    out property <color> hover: covers ? #3f3f42 : #36363d;
-    out property <color> pressed: #48484f;
-    out property <color> edge: #3a3a40;
-    out property <color> ink: #fafafa;
-    out property <color> muted: #bfbfc7;
-    out property <color> quiet: #aaaab3;
-    out property <color> accent: covers ? #ff7587 : #cb97ff;
-    out property <color> signal: covers ? #ff465e : #a23aff;
-    out property <color> fill: covers ? #cb2042 : #892be8;
-    out property <color> fill-hover: covers ? #db2247 : #952ef3;
-    out property <color> fill-down: covers ? #a91633 : #7023bf;
-    out property <color> selected: covers ? #512533 : #35204d;
-    out property <color> warning: #ffd1a4;
-    out property <color> switch-off: #53535b;
+    out property <color> base: apple ? #fdfdfd : spotify ? #121212 : #131316;
+    out property <color> surface: apple ? #f2f2f5 : spotify ? #090909 : #1b1b20;
+    out property <color> player: apple ? #fafafb : spotify ? #060606 : #1c1c21;
+    out property <color> raised: apple ? #ededf1 : spotify ? #242424 : #25252c;
+    out property <color> hover: apple ? #e4e4e9 : spotify ? #303030 : #32323b;
+    out property <color> pressed: apple ? #d9d9df : spotify ? #404040 : #484852;
+    out property <color> edge: apple ? #dedee4 : spotify ? #2e2e2e : #323239;
+    out property <color> ink: apple ? #1d1d21 : #f8f8fb;
+    out property <color> muted: apple ? #626269 : spotify ? #b7b7b7 : #b4b4c1;
+    out property <color> quiet: apple ? #707079 : spotify ? #a0a0a0 : #9696a6;
+    out property <color> accent: apple ? #c62444 : spotify ? #45d878 : #c19aff;
+    out property <color> signal: apple ? #e82f52 : spotify ? #1ed760 : #ab6aff;
+    out property <color> fill: apple ? #d52548 : spotify ? #1ed760 : #8341d9;
+    out property <color> fill-hover: apple ? #e32e51 : spotify ? #42e77b : #9352e2;
+    out property <color> fill-down: apple ? #b91c3b : spotify ? #1abd56 : #7031c3;
+    out property <color> on-fill: spotify ? #07190d : #ffffff;
+    out property <color> selected: apple ? #f8e0e6 : spotify ? #1b3325 : #352348;
+    out property <color> warning: apple ? #aa4916 : #ffd1a4;
+    out property <color> switch-off: apple ? #c7c7cf : spotify ? #505050 : #50505b;
     out property <color> white: #ffffff;
     out property <color> black: #09090a;
-    out property <color> overlay: #1d1d21e8;
-    out property <color> lip: #ffffff24;
-    out property <color> dark-glass: #101013d9;
+    out property <color> overlay: apple ? #ffffffb0 : #18181de0;
+    out property <color> lip: apple ? #00000020 : #ffffff24;
+    out property <color> dark-glass: apple ? #20212b55 : #0000008c;
     out property <color> transparent: #00000000;
-    out property <color> scrim: #08080be8;
-    out property <duration> feedback: reduced-motion ? 0ms : 140ms;
-    out property <length> radius: covers ? 11px : 8px;
+    out property <duration> feedback: reduced-motion ? 0ms : 120ms;
+    out property <length> radius: apple ? 7px : spotify ? 6px : 10px;
     out property <length> icon: 20px;
     out property <string> family: "Onest";
 }
@@ -50,36 +55,46 @@ export component Heading inherits Label {
     letter-spacing: -0.65px;
 }
 
+// Keep keyboard and accessibility actions inside the active sheet. The
+// backdrop already blocks the pointer, but Tab can otherwise reach hidden rows.
+export global FocusLayer {
+    in-out property <bool> modal;
+}
+
 export component Tap inherits Rectangle {
+    in property <bool> in-dialog;
+    private property <bool> interactive: root.enabled && root.in-dialog == FocusLayer.modal;
     in property <bool> enabled: true;
     in property <string> label;
     callback clicked;
-    callback context;
+    in property <bool> tab-stop: true;
+    callback context(length, length);
     out property <bool> hovered: area.has-hover && root.enabled;
     out property <bool> down: area.pressed && root.enabled;
-    out property <bool> focused: focus.has-focus && root.enabled;
+    out property <bool> focused: focus.has-focus && root.interactive;
     forward-focus: focus;
     opacity: root.enabled ? 1 : 0.60;
     accessible-role: button;
-    accessible-enabled: root.enabled;
+    accessible-enabled: root.interactive;
     accessible-label: root.label;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
+    accessible-action-default => { if root.interactive { root.clicked(); } }
 
     area := TouchArea {
-        enabled: root.enabled;
+        enabled: root.interactive;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
         pointer-event(e) => {
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
-                root.context();
+                root.context(area.mouse-x, area.mouse-y);
             }
         }
     }
     focus := FocusScope {
         width: 0;
-        enabled: root.enabled;
+        focus-on-tab-navigation: root.tab-stop;
+        enabled: root.interactive;
         key-pressed(ev) => {
-            if (ev.text == Key.Space || ev.text == Key.Return) { root.clicked(); return accept; }
+            if root.interactive && (ev.text == Key.Space || ev.text == Key.Return) { root.clicked(); return accept; }
             return reject;
         }
     }
@@ -97,12 +112,12 @@ export component Action inherits Tap {
     in property <bool> round;
     in property <bool> glass;
     in property <bool> thick;
-    in property <color> ink: root.primary ? Colors.white : root.selected ? Colors.accent : Colors.ink;
+    in property <color> ink: root.primary ? Colors.on-fill : root.selected ? Colors.accent : Colors.ink;
     label: root.text;
     height: 44px;
     border-radius: root.round ? self.height / 2 : Colors.radius;
     border-width: root.focused ? 2px : root.glass ? 1px : 0;
-    border-color: root.focused ? Colors.white : Colors.lip;
+    border-color: root.focused ? Colors.accent : Colors.lip;
     background: root.primary ? (root.down ? Colors.fill-down : root.hovered ? Colors.fill-hover : Colors.fill)
         : root.down ? Colors.pressed : root.hovered ? Colors.hover : root.selected ? Colors.selected
         : root.glass ? Colors.overlay : root.quiet ? Colors.transparent : Colors.raised;
@@ -129,6 +144,10 @@ export component Action inherits Tap {
     }
 }
 
+export component DialogAction inherits Action {
+    in-dialog: true;
+}
+
 export component ToggleRow inherits Tap {
     in property <string> text;
     in property <string> detail;
@@ -143,8 +162,10 @@ export component ToggleRow inherits Tap {
     border-width: self.focused ? 2px : 0px;
     background: root.hovered ? Colors.raised : Colors.transparent;
     animate background { duration: Colors.feedback; easing: ease-out; }
-    Label { x: 12px; y: 8px; height: 25px; width: parent.width - 80px; text: root.text; font-weight: 600; font-size: 16px; }
-    Caption { x: 12px; y: 34px; height: 22px; width: parent.width - 80px; text: root.detail; }
+    Label { x: 12px; y: (parent.height - 46px)/2; height: 24px; width: parent.width - 80px;
+        text: root.text; font-weight: 600; font-size: root.height < 60px ? 15px : 16px; }
+    Caption { x: 12px; y: parent.height / 2 + 1px; height: 21px; width: parent.width - 80px;
+        text: root.detail; font-size: root.height < 60px ? 13px : 14px; }
     Rectangle {
         x: parent.width - 56px; y: (parent.height - self.height)/2;
         height: 25px; width: 44px; border-radius: 13px;
@@ -193,29 +214,64 @@ export component Segment inherits Rectangle {
 
 export component ThemeOption inherits Tap {
     in property <bool> selected;
-    in property <image> visual;
+    in property <int> layout-id;
     in property <color> accent;
     in property <string> name;
     in property <string> detail;
     label: name;
     accessible-checkable: true;
     accessible-checked: self.selected;
-    width: 258px; height: 192px;
-    border-radius: 13px;
-    border-width: 2px;
-    border-color: self.focused ? Colors.white : self.selected ? root.accent : self.hovered ? Colors.muted : Colors.edge;
-    background: self.down ? Colors.hover : Colors.raised;
+    private property <bool> apple: layout-id == 1;
+    private property <bool> spotify: layout-id == 2;
+    private property <color> foreground: apple ? #222229 : #f7f7f8;
+    height: 165px;
+    border-radius: 12px;
+    border-width: self.selected || self.focused ? 2px : 1px;
+    border-color: self.focused ? Colors.ink : self.selected ? Colors.signal : self.hovered ? Colors.muted : Colors.edge;
+    background: self.down ? Colors.hover : Colors.base;
+    // A scaled diagram of the actual navigation and transport placement.
     Rectangle {
-        x: 6px; y: 6px; width: root.width - 12px; height: 122px; clip: true; border-radius: 8px;
-        background: Colors.black;
-        Image { width: parent.width; height: parent.height; source: root.visual; image-fit: cover; }
-        Image { x: 15px; y: 16px; width: 33px; height: 33px; source: @image-url("assets/brand.svg"); colorize: root.accent; }
+        x: 8px; y: 8px; width: root.width - 16px; height: 94px; clip: true; border-radius: 6px;
+        background: root.apple ? #f6f6f8 : root.spotify ? #101010 : #16151b;
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width * 0.24; height: parent.height;
+            background: root.apple ? #e6e6ea : root.spotify ? #050505 : #24232b;
+            Rectangle { x: 8px; y: 10px; height: 5px; width: parent.width - 18px; border-radius: 2px; background: root.accent; }
+            for n in [0,1,2,3] : Rectangle { x: 8px; y: 22px + n * 9px; height: 3px; width: parent.width - 16px;
+                background: root.foreground; opacity: 0.32; border-radius: 2px; }
+        }
+        Rectangle {
+            x: parent.width * 0.24 + 9px; width: parent.width * 0.76 - 18px;
+            y: root.apple ? 31px : 11px; height: 52px;
+            Rectangle { x: 0px; y: 0px; width: parent.width * 0.7; height: 4px; background: root.foreground; opacity: 0.8; border-radius: 2px; }
+            for n in [0,1,2] : Rectangle {
+                x: n * (self.width + 5px); y: 13px; width: (parent.width - 10px) / 3; height: min(39px,self.width);
+                border-radius: 3px;
+                background: @linear-gradient(140deg, root.accent, n == 0 ? #ff986f : n == 1 ? #6e6ca0 : #085e74);
+                opacity: n == 1 ? 0.58 : 0.93;
+            }
+        }
+        Rectangle {
+            x: root.apple ? parent.width * 0.24 : 0px; width: parent.width - self.x;
+            y: root.apple ? 0px : parent.height - self.height; height: 21px;
+            background: root.apple ? #dedee3 : root.spotify ? #000000 : #2c2b33;
+            Rectangle {
+                x: root.spotify ? (parent.width - self.width)/2 : 8px;
+                width: 38px; height: 16px;
+                Image { x: 0px; width: 9px; height: 9px; source: @image-url("assets/prev.svg"); colorize: root.foreground; }
+                Rectangle { width: 14px; height: 14px; border-radius: 7px; background: root.accent;
+                    Image { width: 7px; height: 7px; source: @image-url("assets/play.svg"); colorize: root.spotify ? #000 : #fff; } }
+                Image { x: 29px; width: 9px; height: 9px; source: @image-url("assets/next.svg"); colorize: root.foreground; }
+            }
+            Rectangle { x: root.spotify ? 8px : 54px; width: root.spotify ? 22px : max(19px,parent.width - 90px);
+                height: 3px; border-radius: 1.5px; background: root.foreground; opacity: 0.4; }
+            Image { x: parent.width - 22px; width: 12px; height: 12px; source: @image-url("assets/volume.svg"); colorize: root.foreground; }
+        }
     }
-    Label { x: 16px; y: 133px; height: 26px; width: root.width - 65px; font-size: 16px; font-weight: 650; text: root.name; }
-    Caption { x: 16px; y: 159px; height: 22px; width: root.width - 28px; font-size: 13px; text: root.detail; }
-    if root.selected : Rectangle {
-        width: 22px; height: 22px; x: root.width - 38px; y: 137px; border-radius: 11px;
-        background: Colors.fill;
-        Image { width: 16px; height: 16px; source: @image-url("assets/check.svg"); colorize: Colors.white; }
+    Label { x: 13px; y: 109px; height: 22px; width: root.width - 43px; font-size: 15px; font-weight: 660; text: root.name; }
+    Caption { x: 13px; y: 132px; height: 22px; width: root.width - 24px; font-size: 12px; text: root.detail; }
+    if root.selected : Image {
+        width: 18px; height: 18px; x: root.width - 32px; y: 111px;
+        source: @image-url("assets/check.svg"); colorize: Colors.accent;
     }
 }

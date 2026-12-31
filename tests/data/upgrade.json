@@ -1,0 +1,25 @@
+{
+  "url": "https://api.github.com/repos/test/riff/releases/1",
+  "html_url": "https://github.com/test/riff/releases/tag/v{version}",
+  "id": 1,
+  "author": {"login": "github-actions[bot]", "id": 2, "type": "Bot"},
+  "tag_name": "v{version}",
+  "target_commitish": "main",
+  "name": "Riff v{version}",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-01-01T00:00:00Z",
+  "published_at": "2026-01-01T00:10:00Z",
+  "assets": [
+    {"id": 10, "name": "Riff_{version}_amd64.deb", "label": "", "state": "uploaded", "size": 100000, "browser_download_url": "https://github.com/test/riff/releases/download/v{version}/Riff_{version}_amd64.deb"},
+    {"id": 11, "name": "Riff_{version}_arm64.dmg", "label": "", "state": "uploaded", "size": 100000, "browser_download_url": "https://github.com/test/riff/releases/download/v{version}/Riff_{version}_arm64.dmg"},
+    {"id": 12, "name": "Riff_{version}_x64.dmg", "label": "", "state": "uploaded", "size": 100000, "browser_download_url": "https://github.com/test/riff/releases/download/v{version}/Riff_{version}_x64.dmg"},
+    {"id": 13, "name": "Riff_{version}_x64_Setup.exe", "label": "", "state": "uploaded", "size": 100000, "browser_download_url": "https://github.com/test/riff/releases/download/v{version}/Riff_{version}_x64_Setup.exe"},
+    {"id": 14, "name": "Riff_{version}_x86_64.tar.gz", "label": "", "state": "uploaded", "size": 100000, "browser_download_url": "https://github.com/test/riff/releases/download/v{version}/Riff_{version}_x86_64.tar.gz"},
+    {"id": 15, "name": "SHA256SUMS", "label": "", "state": "uploaded", "size": 460, "browser_download_url": "https://github.com/test/riff/releases/download/v{version}/SHA256SUMS"}
+  ],
+  "tarball_url": "https://api.github.com/repos/test/riff/tarball/v{version}",
+  "zipball_url": "https://api.github.com/repos/test/riff/zipball/v{version}",
+  "body": "- Новый звук\n- Новый вид"
+}

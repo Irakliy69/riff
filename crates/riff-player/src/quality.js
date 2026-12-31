@@ -1,12 +1,13 @@
 // Read only the active element's declared media type. A response may be for
 // the next track, so the downloader's last MIME type never unlocks playback.
-function createQualityGuard(initial, onPause) {
+function createQualityGuard(initial, onPause, onEnd, onStart) {
   const sources = new Map();      // capped blob identifiers, no retained media data
   const entries = new WeakMap();  // MediaSource -> { kind, ref }
   const buffers = new WeakMap();  // SourceBuffer -> { entry, kind }
   const observed = new WeakSet();
   const weak = obj => typeof WeakRef === "function" ? new WeakRef(obj) : null;
   let active, candidate;
+  let done; // The element whose latest end was already handled.
   let mode = initial;
   let blocked = false;
   let rejected = "unknown";
@@ -84,17 +85,39 @@ function createQualityGuard(initial, onPause) {
     block(kind, audio);
   }
 
+  // The host may refuse a song that the service starts by itself.
+  function refused(audio) {
+    if (!onStart?.(audio)) return false;
+    if (!audio.paused) audio.pause();
+    return true;
+  }
+
   function started(audio) {
+    if (refused(audio)) return;
     active = weak(audio);
+    done = undefined;
     candidate = undefined;
     noElementSince = undefined;
     guard(audio);
+  }
+
+  // Only the element that really played last can end a song. A preloaded or
+  // replaced one says nothing about the current track.
+  function finished(audio) {
+    if (audio !== active?.deref() || audio === done?.deref()) return;
+    done = weak(audio);
+    onEnd?.(audio);
+    // The next song may have been asked to play just before this event.
+    const next = candidate?.deref();
+    if (next && !next.paused && !next.ended) refused(next);
   }
 
   function watch(audio) {
     if (observed.has(audio)) return;
     observed.add(audio);
     audio.addEventListener("playing", () => started(audio));
+    // Capture runs before the site's own listener, which may replace the source.
+    audio.addEventListener("ended", () => finished(audio), true);
   }
 
   try {
@@ -152,19 +175,28 @@ function createQualityGuard(initial, onPause) {
       prototype.play = function(...args) {
         if (this.tagName === "AUDIO") {
           watch(this);
+          if (this.ended) finished(this);
           candidate = weak(this);
         }
-        return play.apply(this,args);
+        const result = play.apply(this,args);
+        if (this.tagName === "AUDIO") refused(this);
+        return result;
       };
       const src = Object.getOwnPropertyDescriptor(prototype, "src");
       if (src?.configurable && src.set) {
         Object.defineProperty(prototype, "src", {...src, set(value) {
-          if (this.tagName === "AUDIO") watch(this);
+          if (this.tagName === "AUDIO") {
+            watch(this);
+            if (this.ended) finished(this); // Its event may never arrive now.
+          }
           src.set.call(this, value);
         }});
       }
       document.addEventListener("playing", e => {
         if (e.target?.tagName === "AUDIO" && !observed.has(e.target)) started(e.target);
+      },true);
+      document.addEventListener("ended", e => {
+        if (e.target?.tagName === "AUDIO" && !observed.has(e.target)) finished(e.target);
       },true);
     }
   } catch { /* Frozen prototypes still allow observation of DOM audio. */ }
@@ -173,7 +205,12 @@ function createQualityGuard(initial, onPause) {
     active() {
       const current = active?.deref();
       if (current && !current.paused && !current.ended) return current;
-      return candidate?.deref() || current;
+      const next = candidate?.deref();
+      if (!next || next.ended) return current;
+      // A rejected or abandoned play() must not hide the end of the last song.
+      // One still waiting for data means that the next song is starting.
+      if (current?.ended && (next.paused || next.error)) return current;
+      return next;
     },
     set(value) {
       if (!["strict","known","observe"].includes(value) || mode === value) return;
@@ -200,7 +237,8 @@ function createQualityGuard(initial, onPause) {
         }
       } else {
         noElementSince = undefined;
-        if (audio && !audio.paused) active = weak(audio);
+        // A song that is still starting becomes active on its "playing" event.
+        if (audio && !audio.paused && audio !== candidate?.deref()) active = weak(audio);
       }
       const result = { format: blocked ? rejected : kind, blocked };
       blocked = false;

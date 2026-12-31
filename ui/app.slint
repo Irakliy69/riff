@@ -6,17 +6,20 @@ export { Panel, Dialog } from "main.slint";
 export component Mini inherits Window {
     title: "Riff Mini";
     icon: @image-url("assets/riff.svg");
-    width: root.covers ? 356px : 420px;
-    height: root.covers ? 550px : 176px;
+    width: root.covers ? 320px : root.compact ? 460px : 420px;
+    height: root.covers ? 468px : root.compact ? 118px : 176px;
     default-font-family: Colors.family;
     no-frame: true;
     always-on-top: root.pinned;
     background: Colors.base;
-    in-out property <bool> covers <=> Colors.covers;
+    in-out property <int> theme <=> Colors.theme;
+    private property <bool> covers: Colors.apple;
+    private property <bool> compact: Colors.spotify;
     in-out property <bool> reduced-motion <=> Colors.reduced-motion;
     in property <bool> pinned: true;
     in property <string> track;
     in property <string> artist;
+    in property <string> status;
     in property <string> format;
     in property <bool> lossless;
     in property <bool> playing;
@@ -30,10 +33,12 @@ export component Mini inherits Window {
     callback action(string);
     callback seek(float);
     callback drag;
-    private property <length> track-y: root.covers ? 373px : 16px;
-    private property <length> track-x: root.covers ? 23px : 98px;
-    private property <length> seek-y: root.covers ? 444px : 99px;
-    private property <length> buttons-y: root.covers ? 481px : 116px;
+    private property <length> track-y: root.covers ? 314px : root.compact ? 8px : 12px;
+    private property <length> track-x: root.covers ? 18px : root.compact ? 102px : 98px;
+    private property <length> seek-y: root.covers ? 374px : root.compact ? 101px : 99px;
+    private property <length> buttons-y: root.covers ? 409px : root.compact ? 46px : 116px;
+    private property <length> play-size: root.compact ? 40px : 48px;
+    private property <length> skip-gap: root.compact ? 10px : 27px;
     Rectangle {
         width: parent.width; height: parent.height;
         background: Colors.base;
@@ -43,16 +48,16 @@ export component Mini inherits Window {
             pointer-event(ev) => {if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down { root.drag(); }}
         }
         if root.covers : Image {
-            x: 21px; y: 13px; width: 23px; height: 23px;
+            x: 21px; y: 12px; width: 23px; height: 23px;
             source: @image-url("assets/brand.svg"); colorize: Colors.signal;
         }
         if root.covers : Label {
-            x: 49px; y: 11px; height: 26px; width: 48px; font-size: 17px;
+            x: 49px; y: 10px; height: 26px; width: 48px; font-size: 17px;
             font-weight: 720; text: "Riff";
         }
         Rectangle {
-            x: root.covers ? 22px : 16px; y: root.covers ? 49px : 16px;
-            width: root.covers ? 312px : 68px; height: self.width;
+            x: root.covers ? 28px : 14px; y: root.covers ? 45px : 12px;
+            width: root.covers ? 264px : root.compact ? 78px : 72px; height: self.width;
             clip: true; border-radius: root.covers ? 10px : 7px;
             background: Colors.raised;
             if root.cover.width > 0 : Image {
@@ -66,43 +71,51 @@ export component Mini inherits Window {
             }
         }
         Label {
-            x: root.track-x; y: root.track-y; height: 25px; width: root.covers ? 265px : 213px;
-            font-size: root.covers ? 19px : 17px; font-weight: 680; letter-spacing: -0.25px;
+            x: root.track-x; y: root.track-y; height: root.covers ? 25px : root.compact ? 21px : 24px;
+            width: root.covers ? 236px : root.compact ? 254px : 218px;
+            font-size: root.covers ? 18px : root.compact ? 15px : 17px; font-weight: 680; letter-spacing: -0.25px;
             text: root.track == "" ? "Riff" : root.track;
         }
         Caption {
-            x: root.track-x; y: root.track-y + 26px; height: 21px;
-            width: root.covers ? 246px : 208px;
-            text: root.artist == "" && root.track == "" ? "Выберите трек в Deezer" : root.artist;
+            x: root.track-x; y: root.track-y + (root.covers ? 26px : root.compact ? 21px : 24px); height: root.compact ? 18px : 20px;
+            width: root.covers ? 236px : root.compact ? (root.format == "" ? 254px : 174px) : 218px;
+            font-size: root.status == "" ? 14px : 12px;
+            color: root.status == "" ? Colors.muted : Colors.accent;
+            text: root.status != "" ? root.status : root.artist == "" && root.track == "" ? "Выберите трек" : root.artist;
         }
         if root.format != "" : Label {
-            x: root.covers ? 103px : root.track-x;
-            y: root.covers ? 13px : root.track-y + 50px;
-            height: 21px; width: 136px; font-size: 12px; font-weight: 650;
+            x: root.covers ? 103px : root.compact ? 284px : root.track-x;
+            y: root.covers ? 13px : root.compact ? 29px : 60px;
+            height: root.covers ? 21px : root.compact ? 18px : 20px; width: root.covers ? 115px : root.compact ? 72px : 136px;
+            font-size: 12px; font-weight: 650; horizontal-alignment: root.compact ? right : left;
             color: root.lossless ? Colors.accent : Colors.warning; text: root.format;
         }
         Action {
-            x: root.width - 96px; y: root.covers ? 3px : 9px; width: 44px; height: 44px;
+            x: root.width - 96px; y: root.covers || root.compact ? 1px : 9px; width: 44px; height: 44px;
             quiet: true; label: "Вернуться к плееру";
             glyph: @image-url("assets/expand.svg"); clicked => {root.action("open");}
         }
         Action {
-            x: root.width - 51px; y: root.covers ? 3px : 9px; width: 44px; height: 44px;
+            x: root.width - 51px; y: root.covers || root.compact ? 1px : 9px; width: 44px; height: 44px;
             quiet: true; label: "Закрыть мини-плеер";
             ink: Colors.muted; glyph: @image-url("assets/close.svg"); clicked => {root.action("mini-close");}
         }
         Caption {
-            x: root.covers ? 22px : 287px; y: root.covers ? 455px : 60px;
-            width: root.covers ? 95px : 116px; height: 20px; font-size: 12px;
+            x: root.covers ? 18px : root.compact ? 304px : 286px; y: root.covers ? 386px : 60px;
+            width: root.covers ? 95px : root.compact ? 96px : 116px; height: 20px; font-size: 12px;
             horizontal-alignment: root.covers ? left : right;
             text: root.total == "" ? "" : root.covers ? root.elapsed : root.elapsed + " / " + root.total;
         }
-        if root.covers : Caption { x: 239px; y: 455px; width: 95px; height: 20px; font-size: 12px;
+        if root.covers : Caption { x: 207px; y: 386px; width: 95px; height: 20px; font-size: 12px;
             text: root.total; horizontal-alignment: right; }
         Rectangle {
-            x: root.covers ? 22px : 18px; y: root.seek-y; width: root.width - 2 * self.x;
+            x: 18px; y: root.seek-y; width: root.width - 2 * self.x;
             height: 5px; background: Colors.switch-off; border-radius: 3px;
             property <length> target: seek-area.pressed ? max(0px,min(self.width,seek-area.mouse-x)) : root.progress * self.width;
+            if root.seekable && key-area.has-focus : Rectangle {
+                x: -4px; y: -6px; width: parent.width + 8px; height: 17px;
+                border-radius: 8.5px; border-width: 2px; border-color: Colors.accent;
+            }
             Rectangle {
                 x: 0px; height: 100%; width: max(0px,min(parent.width,parent.target));
                 border-radius: 3px; background: root.covers ? Colors.ink : Colors.signal;
@@ -113,7 +126,7 @@ export component Mini inherits Window {
             }
             key-area := FocusScope {
                 enabled: root.seekable;
-                x: 0px; y: -10px; height: 25px; width: parent.width;
+                x: 0px; y: -8px; height: 21px; width: parent.width;
                 accessible-role: slider; accessible-label: "Перемотка";
                 accessible-value: root.elapsed;
                 key-pressed(ev) => {
@@ -125,7 +138,7 @@ export component Mini inherits Window {
                 }
             }
             seek-area := TouchArea {
-                x: 0px; y: -10px; height: 25px; width: parent.width; enabled: root.seekable; mouse-cursor: pointer;
+                x: 0px; y: -8px; height: 21px; width: parent.width; enabled: root.seekable; mouse-cursor: pointer;
                 pointer-event(e) => {
                     if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
                         root.seek(max(0,min(1,self.mouse-x / self.width)));
@@ -134,25 +147,27 @@ export component Mini inherits Window {
             }
         }
         Action {
-            x: root.covers ? 297px : 10px; y: root.covers ? 377px : root.buttons-y + 2px;
-            width: 44px; quiet: true; label: "Мне нравится"; accessible-checkable: true; accessible-checked: root.favorite;
+            x: root.covers ? 266px : root.compact ? 94px : 7px; y: root.covers ? 318px : root.buttons-y + 2px;
+            width: 44px; quiet: true; label: root.favorite ? "Убрать из любимых" : "Добавить в любимые";
+            enabled: root.track != ""; accessible-checkable: true; accessible-checked: root.favorite;
             ink: root.favorite ? Colors.signal : Colors.muted; glyph: root.favorite ? @image-url("assets/liked.svg") : @image-url("assets/heart.svg");
             clicked => {root.action("like");}
         }
         if root.covers : Action {
-            x: 12px; y: root.buttons-y + 2px; width: 44px;
-            quiet: true; ink: Colors.muted; label: "Текст песни";
+            x: 7px; y: root.buttons-y + 2px; width: 44px;
+            quiet: true; ink: Colors.muted; label: "Текст песни"; enabled: root.track != "";
             glyph: @image-url("assets/lyrics.svg"); clicked => {root.action("lyrics");}
         }
-        Action { x: parent.width/2 - 95px; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Предыдущий трек";
+        Action { x: (parent.width - root.play-size)/2 - root.skip-gap - self.width; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Предыдущий трек";
             glyph: @image-url("assets/prev.svg"); icon-size: 22px; clicked => {root.action("prev");} }
-        Action { x: parent.width/2 - 24px; y: root.buttons-y; width: 48px; height: 48px; primary: true; round: true;
-            label: root.playing ? "Пауза" : "Слушать"; icon-size: 23px;
+        Action { x: (parent.width - self.width)/2; y: root.buttons-y + (48px - self.height)/2; width: root.play-size; height: root.play-size;
+            primary: true; round: true; border-color: Colors.ink;
+            label: root.playing ? "Пауза" : "Слушать"; icon-size: root.compact ? 20px : 23px;
             glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg");
             clicked => {root.action("play");} }
-        Action { x: parent.width/2 + 51px; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Следующий трек";
+        Action { x: (parent.width + root.play-size)/2 + root.skip-gap; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Следующий трек";
             glyph: @image-url("assets/next.svg"); icon-size: 22px; clicked => {root.action("next");} }
-        Action { x: root.width - 55px; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Настройки";
+        Action { x: root.width - 51px; y: root.buttons-y + 2px; width: 44px; quiet: true; label: "Настройки";
             ink: Colors.muted; glyph: @image-url("assets/settings.svg"); clicked => {root.action("settings");} }
     }
 }
@@ -161,7 +176,6 @@ export component Tray inherits SystemTrayIcon {
     title: "Riff";
     tooltip: root.track == "" ? "Riff" : root.track;
     icon: @image-url("assets/tray.png");
-    in property <bool> covers;
     in property <bool> playing;
     in property <bool> running;
     in property <string> track;
@@ -179,7 +193,7 @@ export component Tray inherits SystemTrayIcon {
         MenuSeparator { }
         MenuItem { title: "Звук и таймер сна"; activated => {root.action("sound");} }
         MenuItem { title: "Настройки"; activated => {root.action("settings");} }
-        MenuItem { title: root.covers ? "Тема Графит" : "Тема Обложки"; activated => {root.action(root.covers ? "graphite" : "covers");} }
+        MenuItem { title: "Оформление"; activated => {root.action("appearance");} }
         MenuItem { title: "О приложении"; activated => {root.action("about");} }
         MenuSeparator { }
         MenuItem { title: "Выйти из Riff"; activated => {root.action("exit");} }

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub struct Resume {
+    track_id: Option<u64>,
+    profile_id: Option<u64>,
     title: String,
     artist: String,
     position: u32,
@@ -23,6 +25,8 @@ pub enum Step {
 impl Resume {
     pub fn new(info: &Playback, now: Instant) -> Option<Self> {
         (!info.title.is_empty()).then(|| Self {
+            track_id: info.track_id,
+            profile_id: info.profile_id,
             title: info.title.clone(),
             artist: info.artist.clone(),
             position: info.position,
@@ -36,8 +40,20 @@ impl Resume {
     }
 
     pub fn advance(&mut self, info: &Playback, now: Instant) -> Step {
-        if self.expired(now) || info.blocked {
+        if self.expired(now) || info.blocked || info.ended || info.signed_in == Some(false) {
             return Step::Finish;
+        }
+        for (expected, actual) in [
+            (self.profile_id, info.profile_id),
+            (self.track_id, info.track_id),
+        ] {
+            if let Some(expected) = expected {
+                match actual {
+                    None => return Step::Wait,
+                    Some(id) if id != expected => return Step::Finish,
+                    _ => {}
+                }
+            }
         }
         if info.title.is_empty()
             || info.state == Transport::Unknown
@@ -80,6 +96,39 @@ mod tests {
             state: Transport::Paused,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn returning_from_sleep_does_not_start_a_different_family_profile_or_song() {
+        let now = Instant::now();
+        let song = Playback {
+            profile_id: Some(5),
+            track_id: Some(7),
+            ..paused()
+        };
+        let mut resume = Resume::new(&song, now).unwrap();
+        assert_eq!(resume.advance(&paused(), now), Step::Wait);
+        for other in [
+            Playback {
+                profile_id: Some(4),
+                ..song.clone()
+            },
+            Playback {
+                track_id: Some(8),
+                ..song.clone()
+            },
+            Playback {
+                signed_in: Some(false),
+                ..song.clone()
+            },
+            Playback {
+                ended: true,
+                ..song.clone()
+            },
+        ] {
+            assert_eq!(resume.advance(&other, now), Step::Finish);
+        }
+        assert_eq!(resume.advance(&song, now), Step::Play);
     }
     #[test]
     fn waits_for_metadata_and_the_playing_stream_before_seeking() {

@@ -4,14 +4,14 @@ use crate::{
 };
 use player_memory::TreeSnapshot;
 use player_releases::ReleaseUpdate;
-use riff_protocol::{Format, Playback, QualityRule, Transport};
+use riff_protocol::{ChoiceStatus, Format, Playback, QualityRule, StreamQuality, Transport};
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, winit_030::WinitWindowAccessor};
 
 #[derive(Debug)]
 pub enum Prompt {
     Release(ReleaseUpdate),
+    Browser,
     Link(url::Url),
-    Sound(Format),
 }
 
 pub struct Views {
@@ -19,6 +19,7 @@ pub struct Views {
     pub mini: Mini,
     pub tray: Option<Tray>,
     pub prompt: Option<Prompt>,
+    search_delay: std::rc::Rc<slint::Timer>,
 }
 
 fn action(tx: &Sender) -> impl Fn(slint::SharedString) + 'static {
@@ -66,34 +67,65 @@ impl Views {
             None
         };
         panel.set_tray(tray.is_some());
-        panel.set_version(updates::VERSION.into());
-        panel.set_updates_enabled(updates::configured());
-        panel.set_shortcuts_supported(desktop::shortcuts_supported());
-        panel.set_update_status(
-            if updates::configured() {
-                "Стабильный канал GitHub Releases"
+        panel.set_modifier(
+            if cfg!(target_os = "macos") {
+                "⌘"
             } else {
-                "Локальная сборка без привязки к GitHub."
+                "Ctrl"
             }
             .into(),
         );
-        panel
-            .set_audio_info("Локальная проверка декодера без звука и подключения к Deezer.".into());
+        panel.set_version(updates::VERSION.into());
+        panel.set_source_fixed(updates::REPOSITORY.is_some());
+        panel.set_shortcuts_supported(desktop::shortcuts_supported());
+        let send = tx.clone();
+        studio.on_repository(move |source| {
+            let _ = send.try_send(Message::UpdateSource(source.to_string()));
+        });
+        panel.set_audio_info("Проверка FLAC в MP4 на тестовом сигнале без вывода звука.".into());
         panel.set_format(Format::Unknown.name().into());
         panel.set_response("Включите трек для определения формата.".into());
         panel.set_memory("Замер…".into());
         panel.on_action(action(tx));
-        let send = tx.clone();
-        panel.on_authenticate(move |raw| {
-            let _ = send.try_send(Message::Auth(raw.to_string()));
-        });
         studio.on_action(action(tx));
         let send = tx.clone();
         studio.on_item(move |cmd, index| {
             let _ = send.try_send(Message::Music(Input::Item(cmd.to_string(), index)));
         });
         let send = tx.clone();
+        let search_delay = std::rc::Rc::new(slint::Timer::default());
+        let delay = search_delay.clone();
+        let weak = studio.as_weak();
+        studio.on_typing(move |query| {
+            delay.stop();
+            if query.trim().is_empty() {
+                let _ = send.try_send(Message::Music(Input::Query(String::new())));
+                return;
+            }
+            let send = send.clone();
+            let weak = weak.clone();
+            let local = weak
+                .upgrade()
+                .is_some_and(|view| view.get_nav() == 5 && !view.get_global_search());
+            delay.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(if local { 80 } else { 300 }),
+                move || {
+                    if let Some(view) = weak.upgrade()
+                        && view.get_query() == query
+                        && view.global::<Panel>().get_page() < 0
+                        && !view.get_overlay_open()
+                        && view.window().is_visible()
+                    {
+                        let _ = send.try_send(Message::Music(Input::Query(query.to_string())));
+                    }
+                },
+            );
+        });
+        let send = tx.clone();
+        let delay = search_delay.clone();
         studio.on_search(move |query| {
+            delay.stop();
             let _ = send.try_send(Message::Music(Input::Query(query.to_string())));
         });
         let send = tx.clone();
@@ -111,8 +143,8 @@ impl Views {
         studio
             .window()
             .on_close_requested(on_close(tx, "studio-close"));
-        keys(studio.window(), tx, "dismiss");
-        keys(mini.window(), tx, "mini-close");
+        crate::shortcuts::install(studio.window(), tx, Some(studio.as_weak()));
+        crate::shortcuts::install(mini.window(), tx, None);
         mini.on_action(action(tx));
         if let Some(tray) = &tray {
             tray.on_action(action(tx));
@@ -144,6 +176,7 @@ impl Views {
             mini,
             tray,
             prompt: None,
+            search_delay,
         })
     }
 
@@ -154,33 +187,93 @@ impl Views {
         self.studio.global::<Dialog>()
     }
     pub fn settings(&self, s: &Settings) {
-        let covers = s.theme == riff_protocol::Theme::Covers;
-        self.studio.set_covers(covers);
+        let theme = match s.theme {
+            riff_protocol::Theme::Graphite => 0,
+            riff_protocol::Theme::Covers => 1,
+            riff_protocol::Theme::Spotify => 2,
+        };
+        self.studio.set_theme(theme);
         self.studio.set_reduced_motion(s.reduced_motion);
-        self.mini.set_covers(covers);
+        self.mini.set_theme(theme);
         self.mini.set_reduced_motion(s.reduced_motion);
         self.panel().set_pin_mini(s.pin_mini);
         self.mini.set_pinned(s.pin_mini);
-        if let Some(tray) = &self.tray {
-            tray.set_covers(covers);
-        }
         self.panel().set_to_tray(s.minimize_on_close);
-        self.panel().set_start_player(s.start_player);
+        self.panel().set_start_queue(s.start_queue);
         self.panel().set_start_hidden(s.start_hidden);
         self.panel().set_notifications(s.notifications);
+        self.panel().set_crossfade(i32::from(s.crossfade));
+        self.panel().set_recommendations(s.recommendations);
         self.panel().set_economy(s.economy);
         self.panel().set_hotkeys(s.shortcuts);
         self.panel().set_returning(s.returning);
+        self.panel().set_browser_saved(s.browser_session);
         self.panel().set_check_updates(s.check_updates);
+        let source = updates::repository(s);
+        let name = source.unwrap_or_default();
+        if self.panel().get_update_status().is_empty()
+            || self.panel().get_update_source().as_str() != name
+        {
+            self.panel().set_update_source(name.into());
+            self.panel().set_updates_enabled(source.is_some());
+            self.panel().set_update_status(
+                if source.is_some() {
+                    "Стабильный канал GitHub Releases"
+                } else {
+                    "Источник обновлений не выбран."
+                }
+                .into(),
+            );
+        }
         self.panel().set_quality(match s.quality {
             QualityRule::Strict => 0,
             QualityRule::Known => 1,
             QualityRule::Observe => 2,
         });
+        self.panel().set_preferred(match s.preferred {
+            StreamQuality::Service => 0,
+            StreamQuality::Standard => 1,
+            StreamQuality::High => 2,
+            StreamQuality::Flac => 3,
+        });
+    }
+
+    pub fn quality_status(&self, status: ChoiceStatus) {
+        let text = match status {
+            ChoiceStatus::Idle => "",
+            ChoiceStatus::Pending => "Проверяем настройки Deezer…",
+            ChoiceStatus::Matched => {
+                "Выбрано в Deezer. Качество может измениться со следующего трека."
+            }
+            ChoiceStatus::Unavailable => "Этот вариант недоступен для текущего профиля Deezer.",
+            ChoiceStatus::Manual => "Нажмите на качество ещё раз или проверьте его в Deezer.",
+        };
+        self.panel().set_quality_status(text.into());
+    }
+
+    /// Cancel an unsubmitted edit when changing views. The text must still
+    /// describe the page that is restored on return.
+    pub fn cancel_search(&self) {
+        self.search_delay.stop();
+        self.studio.invoke_leave_search();
+        self.studio.set_global_search(false);
+        self.studio.set_query(if self.panel().get_page() > 0 {
+            "".into()
+        } else {
+            self.studio.get_page_query()
+        });
     }
 
     pub fn page(&self, page: i32) {
-        self.panel().set_page(page);
+        self.cancel_search();
+        self.studio.invoke_dismiss();
+        // The account sheet overlays the current tab, preserving its scroll
+        // position and focus context through a browser round trip.
+        self.panel().set_account_open(page == 0);
+        if page != 0 {
+            self.panel().set_page(page);
+            self.studio.set_query("".into());
+        }
         let _ = self.mini.hide();
         present(self.studio.window());
     }
@@ -191,25 +284,36 @@ impl Views {
         if let Some(tray) = &self.tray {
             tray.set_running(active);
         }
-        if active {
-            self.panel()
-                .set_audio_info("Проверка декодера доступна при закрытом веб-плеере.".into());
-        } else {
-            self.panel()
-                .set_audio_info("Тест 16 бит / 44,1 кГц без вывода звука.".into());
-        }
     }
 
     pub fn show_mini(&self) {
+        self.cancel_search();
+        self.studio.invoke_dismiss();
         let _ = self.studio.hide();
+        self.panel().set_account_open(false);
         self.panel().set_page(-1);
         present(self.mini.window());
     }
 
     pub fn hide(&self) {
+        self.cancel_search();
         let _ = self.studio.hide();
+        self.panel().set_account_open(false);
         self.panel().set_page(-1);
         let _ = self.mini.hide();
+    }
+
+    pub fn progress(&self, position: u32, duration: u32) {
+        let fraction = position as f32 / duration.max(1) as f32;
+        let elapsed: slint::SharedString = stamp(position).into();
+        if self.studio.window().is_visible() {
+            self.studio.set_elapsed(elapsed.clone());
+            self.studio.set_progress(fraction);
+        }
+        if self.mini.window().is_visible() {
+            self.mini.set_elapsed(elapsed);
+            self.mini.set_progress(fraction);
+        }
     }
 
     pub fn playback(&self, info: &Playback) {
@@ -242,6 +346,7 @@ impl Views {
         self.mini.set_playing(playing);
         self.mini.set_seekable(info.seekable);
         self.mini.set_favorite(info.favorite.unwrap_or(false));
+        self.studio.set_favorite(info.favorite.unwrap_or(false));
         self.mini.set_format(if info.title.is_empty() {
             "".into()
         } else {
@@ -313,25 +418,49 @@ impl Views {
     }
 
     pub fn ask(&mut self, prompt: Prompt) {
-        let (heading,body,accept,cancel) = match &prompt {
-            Prompt::Release(update) => (
-                format!("Новая версия Riff {}",update.version),
-                if update.notes.is_empty() {
-                    format!("Сейчас установлена версия {}. Откройте релиз в GitHub, чтобы посмотреть изменения.", updates::VERSION)
-                } else { format!("Установлена версия {}\n\n{}",updates::VERSION,update.notes) },
-                if update.installer_url.is_some() { "Скачать обновление" } else { "Открыть GitHub" }, "Позже"),
+        let (heading, body, accept, cancel) = match &prompt {
+            Prompt::Release(update) => {
+                let source = update.release_url
+                    .strip_prefix("https://github.com/")
+                    .and_then(|path| path.split_once("/releases/"))
+                    .map_or("GitHub", |(repo, _)| repo);
+                let notes = if update.notes.is_empty() {
+                    "Описание изменений доступно на странице релиза."
+                } else {
+                    &update.notes
+                };
+                let accept = if update.installer_url.is_some() {
+                    "Скачать обновление"
+                } else {
+                    "Открыть GitHub"
+                };
+                (
+                    format!("Новая версия Riff {}", update.version),
+                    format!("Установлена {} · {source}\n\n{notes}", updates::VERSION),
+                    accept,
+                    "Позже",
+                )
+            }
+            Prompt::Browser => (
+                "Вход в обычном браузере".to_string(),
+                "Войдите в Deezer через Google, выберите профиль и нажмите «Я вошёл» в Riff. Расширение не нужно.".to_string(),
+                "Открыть браузер",
+                "Отмена",
+            ),
             Prompt::Link(url) => (
                 "Внешняя ссылка".to_string(),
-                format!("Открыть сайт {} в системном браузере?",url.domain().unwrap_or_default()),
-                "Открыть", "Отмена"),
-            Prompt::Sound(format) => (
-                if *format == Format::Unknown { "FLAC не подтверждён".into() } else { format!("Вместо FLAC получен {}", format.name()) },
-                "Riff запросил паузу. В настройках качества звука Deezer выберите High Fidelity и запустите трек снова. Если сервис скрывает формат, проверьте режим в настройках звука Riff.".to_string(),
-                "Настройки звука", "Закрыть"),
+                format!("Открыть сайт {} в системном браузере?", url.domain().unwrap_or_default()),
+                "Открыть",
+                "Отмена",
+            ),
         };
         self.dialog()
             .set_update(matches!(prompt, Prompt::Release(_)));
-        self.dialog().set_sound(matches!(prompt, Prompt::Sound(_)));
+        self.dialog().set_has_installer(
+            matches!(&prompt, Prompt::Release(update) if update.installer_url.is_some()),
+        );
+        self.cancel_search();
+        self.studio.invoke_dismiss();
         self.dialog().set_heading(heading.into());
         self.dialog().set_body(body.into());
         self.dialog().set_accept(accept.into());
@@ -346,43 +475,6 @@ impl Views {
         self.dialog().set_opened(false);
         self.prompt.take()
     }
-}
-
-fn keys(window: &slint::Window, tx: &Sender, escape: &'static str) {
-    use slint::winit_030::{
-        EventResult,
-        winit::{
-            event::{ElementState, WindowEvent},
-            keyboard::{Key, NamedKey},
-        },
-    };
-    let tx = tx.clone();
-    let mut shortcut = false;
-    window.on_winit_window_event(move |_, event| {
-        if let WindowEvent::ModifiersChanged(mods) = event {
-            shortcut = mods.state().control_key() || mods.state().super_key();
-        }
-        if let WindowEvent::KeyboardInput { event: key, .. } = event
-            && key.state == ElementState::Pressed
-            && !key.repeat
-        {
-            let action = match &key.logical_key {
-                Key::Named(NamedKey::Escape) => Some(escape),
-                Key::Character(c)
-                    if shortcut && c.eq_ignore_ascii_case("k") && escape == "dismiss" =>
-                {
-                    Some("focus-search")
-                }
-                Key::Character(c) if shortcut && c == "," => Some("settings"),
-                _ => None,
-            };
-            if let Some(name) = action {
-                let _ = tx.try_send(Message::Action(name.to_owned()));
-                return EventResult::PreventDefault;
-            }
-        }
-        EventResult::Propagate
-    });
 }
 
 #[cfg(test)]

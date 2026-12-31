@@ -4,8 +4,8 @@ mod audio_test;
 
 use anyhow::{Context, Result};
 use riff_protocol::{
-    Command, Control, Event, Launch, MAX_FRAME, Playback, QualityRule, Theme, is_account_login_url,
-    is_account_prompt_url, is_player_url, is_resume_url, read_frame, write_frame,
+    AudioOptions, Command, Control, Event, Launch, MAX_FRAME, Playback, QualityRule, Theme,
+    is_player_url, is_resume_url, read_frame, write_frame,
 };
 use std::io;
 use std::time::{Duration, Instant};
@@ -18,14 +18,39 @@ mod linux;
 use riff_protocol::player_script as bridge;
 
 fn main() -> Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--probe-flac")) {
-        return audio_test::run();
-    }
-    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--child")) {
-        anyhow::bail!("Start Riff using the main riff executable.");
-    }
+    let browser = match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+    {
+        Some("--probe-flac") => return audio_test::run(),
+        Some("--child") => false,
+        Some("--browser") => true,
+        _ => anyhow::bail!("Start Riff using the main riff executable."),
+    };
     let launch = read_frame::<_, Launch>(&mut io::stdin().lock())?
         .context("missing player configuration")?;
+    if browser {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let shutdown = stopped.clone();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(24);
+        listen(move |command| {
+            if command == Command::Quit {
+                shutdown.store(true, Ordering::Relaxed);
+            }
+            sender.send(command).is_ok()
+        })?;
+        if let Err(failure) = riff_browser::run(launch, receiver, stopped.clone(), emit)
+            && !stopped.load(Ordering::Relaxed)
+        {
+            emit(Event::BrowserFailed(failure));
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     return linux::run(launch);
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -72,8 +97,6 @@ fn page(uri: &str) -> Event {
     Event::Page {
         player: is_player_url(uri),
         resume: is_resume_url(uri).then(|| uri.to_owned()),
-        login_form: is_account_login_url(uri),
-        account_prompt: is_account_prompt_url(uri),
     }
 }
 
@@ -84,10 +107,17 @@ fn control_script(control: Control) -> String {
     format!("window.__riff?.({action})")
 }
 
-fn snapshot_script(save: bool, hidden: bool, rule: QualityRule, theme: Theme) -> String {
+fn snapshot_script(
+    save: bool,
+    hidden: bool,
+    rule: QualityRule,
+    theme: Theme,
+    audio: AudioOptions,
+) -> String {
     let rule = serde_json::to_string(&rule).expect("serializable quality mode");
     let theme = serde_json::to_string(&theme).unwrap();
-    format!("window.__riff?.('snapshot', {save}, {hidden}, {rule}, {theme})")
+    let audio = serde_json::to_string(&audio).unwrap();
+    format!("window.__riff?.('snapshot', {save}, {hidden}, {rule}, {theme}, {audio})")
 }
 
 fn parse_snapshot(json: &str) -> Option<Playback> {
@@ -106,6 +136,7 @@ struct Sampling {
     save: bool,
     rule: QualityRule,
     theme: Theme,
+    audio: AudioOptions,
     selection: Option<(u64, Instant)>,
 }
 
@@ -118,17 +149,32 @@ impl Sampling {
             save: launch.economy,
             rule: launch.quality,
             theme: launch.theme,
+            audio: launch.audio,
             selection: None,
         }
     }
 
     fn select(&mut self, id: u64) -> Option<String> {
-        if id == 0 || id > 9_007_199_254_740_991 {
-            return None;
-        }
+        let url = self.audio.selection_url(id)?;
         self.selection = Some((id, Instant::now()));
         self.refresh();
-        Some(format!("https://www.deezer.com/en/track/{id}"))
+        Some(url)
+    }
+
+    fn on_control(&mut self, action: Control) {
+        if action == Control::Pause {
+            self.selection = None;
+        }
+    }
+
+    fn observed(&mut self, info: &Playback) {
+        if self.selection.is_some_and(|(id, _)| {
+            info.track_id == Some(id)
+                && (info.state == riff_protocol::Transport::Playing || info.blocked)
+                || info.track_id.is_none() && info.blocked
+        }) {
+            self.selection = None;
+        }
     }
 
     fn begin(&mut self, now: Instant) -> Option<String> {
@@ -152,9 +198,12 @@ impl Sampling {
         }
         self.previous = Some(now);
         self.pending = true;
-        let snapshot = snapshot_script(self.save, self.hidden, self.rule, self.theme);
+        let snapshot = snapshot_script(self.save, self.hidden, self.rule, self.theme, self.audio);
         Some(if let Some((id, _)) = self.selection {
-            format!("window.__riff?.({{select:{id}}});{snapshot}")
+            format!(
+                "{};window.__riff?.({{select:{id}}});{snapshot}",
+                self.configure_script()
+            )
         } else {
             snapshot
         })
@@ -163,8 +212,9 @@ impl Sampling {
     fn configure_script(&self) -> String {
         let rule = serde_json::to_string(&self.rule).unwrap();
         let theme = serde_json::to_string(&self.theme).unwrap();
+        let audio = serde_json::to_string(&self.audio).unwrap();
         format!(
-            "window.__riff?.('configure', {}, {}, {rule}, {theme})",
+            "window.__riff?.('configure', {}, {}, {rule}, {theme}, {audio})",
             self.save, self.hidden
         )
     }
@@ -185,6 +235,7 @@ mod tests {
             save: true,
             pending: false,
             rule: QualityRule::Strict,
+            audio: AudioOptions::default(),
             theme: Theme::Graphite,
             selection: None,
         };
@@ -194,6 +245,54 @@ mod tests {
         s.pending = false;
         assert!(s.begin(start + Duration::from_secs(2)).is_none());
         assert!(s.begin(start + Duration::from_secs(3)).is_some());
+    }
+
+    #[test]
+    fn pause_cancels_pending_selection_before_the_next_sample() {
+        let mut state = Sampling::new(&Launch {
+            geometry: Default::default(),
+            login: false,
+            economy: true,
+            hidden: true,
+            resume: None,
+            quality: QualityRule::Strict,
+            audio: AudioOptions::default(),
+            theme: Theme::Graphite,
+        });
+        state.select(17).unwrap();
+        state.observed(&Playback {
+            track_id: Some(12),
+            blocked: true,
+            ..Default::default()
+        });
+        assert!(
+            state.selection.is_some(),
+            "a late block belongs to the old selection"
+        );
+        state.on_control(Control::Volume(10));
+        assert!(state.selection.is_some());
+        state.on_control(Control::Pause);
+        assert!(!state.begin(Instant::now()).unwrap().contains("select:17"));
+        state.audio = AudioOptions {
+            current: 17,
+            album: 6,
+            next: 18,
+            ..Default::default()
+        };
+        assert_eq!(
+            state.select(17).unwrap(),
+            "https://www.deezer.com/en/album/6"
+        );
+        assert_eq!(
+            state.select(19).unwrap(),
+            "https://www.deezer.com/en/track/19"
+        );
+        state.observed(&Playback {
+            track_id: Some(19),
+            blocked: true,
+            ..Default::default()
+        });
+        assert!(state.selection.is_none());
     }
 
     #[test]
@@ -209,18 +308,14 @@ mod tests {
             page(riff_protocol::LOGIN),
             Event::Page {
                 player: false,
-                resume: None,
-                login_form: true,
-                account_prompt: false,
+                resume: None
             }
         );
         assert_eq!(
             page("https://www.deezer.com/en/search/test"),
             Event::Page {
                 player: true,
-                resume: None,
-                login_form: false,
-                account_prompt: false,
+                resume: None
             }
         );
     }

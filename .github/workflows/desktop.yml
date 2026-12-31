@@ -5,12 +5,21 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      browser:
+        description: Test the extension-free browser player in an isolated profile
+        type: boolean
+        default: false
+      windows_login:
+        description: Check only Windows browsers, including the public Deezer login page
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  group: desktop-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.sha || 'default' }}
   cancel-in-progress: false
 
 env:
@@ -19,7 +28,19 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "12.0"
 
 jobs:
+  windows-login:
+    if: github.event_name == 'workflow_dispatch' && (inputs.windows_login || inputs.browser)
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check normal sign-in windows with fresh profiles
+        run: python scripts/smoke_windows_browser.py --live
+
   build:
+    if: ${{ !inputs.windows_login }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -29,7 +50,7 @@ jobs:
         include:
           - { name: linux-x64, os: ubuntu-24.04, platform: linux }
           - { name: windows-x64, os: windows-2025, platform: windows }
-          - { name: macos-arm64, os: macos-15, platform: macos }
+          - { name: macos-arm64, os: macos-26, platform: macos }
           - { name: macos-x64, os: macos-15-intel, platform: macos }
     defaults:
       run:
@@ -55,34 +76,107 @@ jobs:
             libfontconfig1-dev libxkbcommon-dev libx11-dev libssl-dev libxdo-dev libasound2-dev \
             gstreamer1.0-plugins-good gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-libav \
             bubblewrap xdg-dbus-proxy dbus-x11 xvfb xauth python3-gi gir1.2-gtk-3.0 \
-            desktop-file-utils pkg-config cmake
+            desktop-file-utils pkg-config cmake openbox xdotool flac pulseaudio pulseaudio-utils
           desktop-file-validate packaging/linux/riff.desktop
       - name: Windows installer compiler
         if: runner.os == 'Windows'
         run: choco install nsis --yes --no-progress
+      - name: Select the installed macOS SDK
+        if: runner.os == 'macOS'
+        run: |
+          xcrun --sdk macosx --show-sdk-version
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Stable Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+      - name: Check browser startup and sign-in handoff with installed Chrome and Edge
+        if: runner.os == 'Windows' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
+        run: python scripts/smoke_windows_browser.py
+      - name: Check browser startup and sign-in handoff on macOS
+        if: runner.os == 'macOS' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
+        run: |
+          npm ci --ignore-scripts
+          node_modules/.bin/playwright-core install chromium --no-shell
+          CHROMIUM="$(node -p "require('playwright-core').chromium.executablePath()" | tr -d '\r')"
+          export CHROMIUM
+          cargo test --locked -p riff-browser playback_uses_only_the_fresh_window -- --ignored --nocapture
       - name: Source and protocol checks
         if: runner.os == 'Linux'
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-          node --test tests/*.test.mjs
+          npm test
           python -m unittest discover -s tests -p 'test_*.py'
+      - name: Compile the native tests
+        run: cargo test --workspace --locked --no-run
       - name: Test the native workspace
+        timeout-minutes: 8
+        # Do not let timing-sensitive playback tests compete with stress tests.
+        env:
+          RUST_TEST_THREADS: "1"
         run: cargo test --workspace --locked
       - name: Build both executables
         run: cargo build --workspace --locked --release
+      - name: Open Deezer and confirm guest sign-in with the Windows release helper
+        if: runner.os == 'Windows' && inputs.browser
+        run: python scripts/smoke_windows_browser.py --player target/release/riff-player.exe
       - name: Exercise the native player under X11
         if: runner.os == 'Linux'
         run: |
           target/release/riff --version | grep -F "$GITHUB_REPOSITORY"
+          python scripts/smoke_local.py target/release/riff
           /usr/bin/python3 scripts/memory_stress.py --quick --release
           /usr/bin/python3 scripts/memory_stress.py --quick --release --theme covers
+          /usr/bin/python3 scripts/memory_stress.py --quick --release --theme spotify
+      - name: Check browser sign-in, Family, quality and session reuse
+        if: runner.os == 'Linux' && (inputs.browser || startsWith(github.ref, 'refs/tags/'))
+        run: |
+          npm ci --ignore-scripts
+          node_modules/.bin/playwright-core install --with-deps chromium --no-shell
+          CHROMIUM="$(node -p "require('playwright-core').chromium.executablePath()")"
+          export CHROMIUM
+          # Ubuntu 24.04 restricts user namespaces for downloaded browsers.
+          # Attach a temporary AppArmor rule to this root-owned copy only.
+          # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
+          restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r "$restriction" && $(<"$restriction") == 1 ]]; then
+            browser=$(node -p "require('playwright-core').chromium.executablePath()")
+            test -x "$browser"
+            prefix=$(sudo mktemp -d /opt/riff-test.XXXXXXXX)
+            sudo cp -R --no-preserve=ownership "$(dirname "$browser")/." "$prefix/"
+            sudo chmod -R go-w "$prefix"
+            sudo chmod 755 "$prefix"
+            export CHROMIUM="$prefix/chrome"
+            profile="$RUNNER_TEMP/riff-chromium.apparmor"
+            cat > "$profile" <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile riff-chromium "$CHROMIUM" flags=(unconfined) {
+            userns,
+          }
+          EOF
+            sudo apparmor_parser -a "$profile"
+            trap 'sudo apparmor_parser -R "$profile"' EXIT
+          fi
+          xvfb-run -a cargo test --locked -p riff-browser playback_uses_only_the_fresh_window -- --ignored --nocapture
+          # Only the test helper can use the loopback fixture. The release
+          # binaries above have no test endpoints or browser override.
+          cargo build --workspace --locked --features ui-test
+          npm run test:browser -- target/debug/riff
       - name: Package native binaries
         run: python scripts/package.py ${{ matrix.platform }}
+      - name: Smoke-test packaged installers
+        run: python scripts/smoke_install.py ${{ matrix.platform }} --repo "$GITHUB_REPOSITORY"
+      - name: Check upgrade from the published Windows 0.1.2 installer
+        if: runner.os == 'Windows' && github.repository == 'Irakliy69/riff' && inputs.browser
+        run: |
+          set -euo pipefail
+          previous=Riff_0.1.2_x64_Setup.exe
+          curl --proto '=https' --proto-redir '=https' --fail --location --retry 3 \
+            --output "$previous" "https://github.com/Irakliy69/riff/releases/download/v0.1.2/$previous"
+          echo "e65d297095996892058e984e166df971878f241b5fe03c1bfeb49fab4b15123c  $previous" | sha256sum --check
+          python scripts/smoke_install.py windows --repo "$GITHUB_REPOSITORY" --previous "$previous"
       - name: Save installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
