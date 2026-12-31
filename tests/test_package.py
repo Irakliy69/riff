@@ -104,6 +104,20 @@ class InstallerTests(unittest.TestCase):
         self.assertLess(workflow.index("Package native binaries"), check)
         self.assertLess(check, workflow.index("actions/upload-artifact@"))
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux package test")
+    def test_old_installer_without_link_never_launches_the_gui(self):
+        with tempfile.TemporaryDirectory() as td:
+            main, helper = package.binaries(Path(td))
+            main.write_text(
+                '#!/bin/sh\ncase "$1" in\n'
+                '  --version) echo "Riff 0.1.2 (test/riff)";;\n'
+                '  --help) echo "Riff 0.1.2 --version";;\n'
+                '  *) exit 2;;\nesac\n', "utf-8")
+            helper.write_text('#!/bin/sh\necho "missing player configuration" >&2\nexit 1\n', "utf-8")
+            for binary in (main, helper):
+                binary.chmod(0o755)
+            smoke_install.check_programs(Path(td), "0.1.2", None, os.environ)
+
 
 if __name__ == "__main__":
     unittest.main()

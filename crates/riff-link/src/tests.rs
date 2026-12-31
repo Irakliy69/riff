@@ -126,13 +126,24 @@ impl Rig {
     }
 
     fn finish(self) -> std::io::Result<()> {
+        self.finish_within(WAIT)
+    }
+
+    fn finish_within(self, timeout: Duration) -> std::io::Result<()> {
         let started = Instant::now();
         while !self.thread.is_finished() {
-            assert!(started.elapsed() < WAIT, "the server did not stop");
+            assert!(started.elapsed() < timeout, "the server did not stop");
             sleep(Duration::from_millis(5));
         }
         let result = self.thread.join().unwrap();
-        assert!(TcpStream::connect(&self.host).is_err(), "still listening");
+        assert!(started.elapsed() < timeout, "server shutdown took too long");
+        // Windows can retry a refused loopback connection for several seconds.
+        // Check the port separately from the time taken by the server to stop.
+        let address = self.host.parse().unwrap();
+        assert!(
+            TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_err(),
+            "still listening"
+        );
         result
     }
 
@@ -493,18 +504,14 @@ fn a_client_that_never_reads_is_dropped() {
 fn stops_on_request_before_and_after_connecting() {
     let rig = Rig::start();
     sleep(Duration::from_millis(50));
-    let started = Instant::now();
     rig.stop.store(true, Ordering::Release);
-    rig.finish().unwrap();
-    assert!(started.elapsed() < Duration::from_secs(2));
+    rig.finish_within(Duration::from_secs(2)).unwrap();
 
     // Even when the client does not take part in the closing handshake.
     let rig = Rig::start();
     let _client = rig.connect();
-    let started = Instant::now();
     rig.stop.store(true, Ordering::Release);
-    rig.finish().unwrap();
-    assert!(started.elapsed() < Duration::from_secs(2));
+    rig.finish_within(Duration::from_secs(2)).unwrap();
 
     // And even if the peer drops its socket right after stop is requested.
     for _ in 0..20 {

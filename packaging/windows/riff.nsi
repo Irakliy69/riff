@@ -3,6 +3,7 @@ Unicode true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Riff"
+!define LEGACY_URL "Software\Classes\deezer"
 !define WEBVIEW "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 Name "Riff"
@@ -47,6 +48,32 @@ LangString NeedRuntime ${LANG_RUSSIAN} "Плееру требуется Microsof
   ${EndIf}
 !macroend
 
+; Versions 0.1.x registered deezer:// directly. Riff Link no longer uses
+; that handler. Only retire values owned by this exact installation.
+!macro RetireLegacyHandler
+  ReadRegStr $3 HKCU "${LEGACY_URL}\shell\open\command" ""
+  ${If} $3 == '"$INSTDIR\riff.exe" "%1"'
+    DeleteRegValue HKCU "${LEGACY_URL}\shell\open\command" ""
+    DeleteRegKey /ifempty HKCU "${LEGACY_URL}\shell\open\command"
+    DeleteRegKey /ifempty HKCU "${LEGACY_URL}\shell\open"
+    DeleteRegKey /ifempty HKCU "${LEGACY_URL}\shell"
+    ReadRegStr $3 HKCU "${LEGACY_URL}\DefaultIcon" ""
+    ${If} $3 == '"$INSTDIR\riff.exe",0'
+      DeleteRegValue HKCU "${LEGACY_URL}\DefaultIcon" ""
+      DeleteRegKey /ifempty HKCU "${LEGACY_URL}\DefaultIcon"
+    ${EndIf}
+    ReadRegStr $3 HKCU "${LEGACY_URL}" ""
+    ${If} $3 == "URL:Deezer Protocol"
+      DeleteRegValue HKCU "${LEGACY_URL}" ""
+      ReadRegStr $3 HKCU "${LEGACY_URL}" "URL Protocol"
+      ${If} $3 == ""
+        DeleteRegValue HKCU "${LEGACY_URL}" "URL Protocol"
+      ${EndIf}
+    ${EndIf}
+    DeleteRegKey /ifempty HKCU "${LEGACY_URL}"
+  ${EndIf}
+!macroend
+
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "Riff requires Windows x64." /SD IDOK
@@ -82,6 +109,7 @@ Section "Riff"
     File "${BINDIR}\libwinpthread-1.dll"
   !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  !insertmacro RetireLegacyHandler
   StrCpy $2 '"$INSTDIR\Uninstall.exe"'
   ReadRegStr $0 HKCU "${APPKEY}" "InstallLocation"
   ${If} "$0" == ""
@@ -112,6 +140,7 @@ Section "Uninstall"
   SetRegView 64
   !insertmacro CheckRunning "riff.exe"
   !insertmacro CheckRunning "riff-player.exe"
+  !insertmacro RetireLegacyHandler
   ReadRegStr $0 HKCU "${APPKEY}" "InstallLocation"
   ${If} "$0" == ""
     StrCpy $2 '"$INSTDIR\Uninstall.exe"'

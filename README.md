@@ -107,12 +107,12 @@ done
 
 ## Установщики и обновления
 
-В командах ниже замените `linux` на `windows` или `macos` для соответствующей системы. Проверку Windows запускайте в чистом тестовом профиле, поскольку NSIS регистрирует Riff в меню «Пуск». В Linux используется отдельная база dpkg, на Mac проверяется копия приложения из смонтированного DMG.
+В командах ниже замените `linux` на `windows` или `macos` для соответствующей системы. Проверку Windows запускайте в чистом тестовом профиле, поскольку NSIS регистрирует Riff в меню «Пуск». В Linux используется отдельная база dpkg. Для проверки обновления с 0.1.2 нужны Bubblewrap и поддержка пользовательских пространств имён. На Mac проверяется копия приложения из смонтированного DMG.
 
 ```sh
 python3 scripts/package.py linux
 python3 scripts/smoke_install.py linux
-python3 scripts/smoke_install.py linux --previous /path/to/Riff_0.2.0_amd64.deb
+python3 scripts/smoke_install.py linux --previous /path/to/Riff_0.1.2_amd64.deb
 ```
 
 Для упаковки готовых Mach-O на Linux доступна команда `python3 scripts/package.py macos --cross-mac arm64 --bin-dir target/cross/aarch64-apple-darwin/release`. Для Intel укажите `x64` и `x86_64-apple-darwin`. Нужны `rcodesign`, `dmgr` из `dmgr-cli 0.1.1`, `llvm-lipo`, `llvm-otool` и `llvm-nm`. Для версионных имён LLVM можно задать `LLVM_LIPO`, `LLVM_OTOOL` и `LLVM_NM`. Проверка охватывает архитектуру, системные библиотеки, локальную подпись и файлы внутри образа. Нативный запуск и проверку установщика выполняйте на Mac.

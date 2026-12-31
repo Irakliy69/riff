@@ -53,12 +53,34 @@ def check_programs(folder, version, repo, env):
     require(result.returncode == 1 and "missing player configuration" in result.stderr,
             f"{helper}: unexpected response {result.returncode} {result.stderr!r}")
     if sys.platform == "linux":
+        # Published 0.1.x packages without Riff Link open the GUI on an
+        # unknown command. The new package must always export the extension.
+        if version != package.RELEASE and "--export-link" not in output(main, "--help", env=env):
+            return
         exported = Path(output(main, "--export-link", env=env))
         require(exported == Path(env["XDG_DATA_HOME"]) / "riff/Riff Link", "Unexpected export path")
         for name in ("service.js", "ready.js", "player.js", "pair.js", "pair.html"):
             require((exported / name).is_file(), f"Missing Riff Link file {name}")
         manifest = json.loads((exported / "manifest.json").read_text("utf-8"))
         require(manifest["version"] == version, "Riff Link and Riff versions differ")
+
+
+def legacy_dpkg(work, root, previous):
+    """Run 0.1.x desktop cache hooks inside dpkg's disposable installation root."""
+    if previous is None:
+        return []
+    control = work / "previous-control"
+    output("dpkg-deb", "--control", previous, control)
+    if not any((control / hook).exists() for hook in ("preinst", "postinst", "prerm", "postrm")):
+        return []
+    # Keep the host desktop database read-only. dpkg needs a shell and the
+    # dynamic loader in its chroot even for a non-root installation test.
+    command = ["bwrap", "--unshare-all", "--uid", "0", "--gid", "0", "--cap-add", "CAP_SYS_CHROOT",
+               "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", work, work]
+    for path in ("/bin/sh", "/lib", "/lib64", "/usr/bin/update-desktop-database"):
+        if Path(path).exists():
+            command.extend(["--ro-bind", path, root / path.lstrip("/")])
+    return command
 
 
 def linux(work, dist, previous, repo):
@@ -70,15 +92,16 @@ def linux(work, dist, previous, repo):
     for path in user_files:
         path.parent.mkdir(parents=True)
         path.write_text('{"keep":true}', "utf-8")
-    root, db = work / "root", work / "db"
+    root = work / "root"
+    db = root / "var/lib/dpkg"
     root.mkdir()
     for name in ("info", "updates", "triggers"):
         (db / name).mkdir(parents=True)
     (db / "status").touch()
     # The disposable database starts empty. Check actual library loading by
     # running both installed binaries, rather than installing system packages.
-    dpkg = ["dpkg", f"--instdir={root}", f"--admindir={db}", f"--log={work / 'dpkg.log'}",
-            "--force-not-root,depends"]
+    dpkg = [*legacy_dpkg(work, root, previous), "dpkg", f"--instdir={root}", f"--admindir={db}",
+            f"--log={work / 'dpkg.log'}", "--force-not-root,depends"]
     programs = root / "usr/lib/riff"
     for package_path in [previous, dist / f"Riff_{package.RELEASE}_amd64.deb"]:
         if package_path is None:
@@ -162,12 +185,23 @@ def windows(work, dist, previous, repo):
         except FileNotFoundError:
             return None
 
+    def protocol_command():
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\deezer\shell\open\command",
+                                0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as command:
+                return winreg.QueryValueEx(command, "")[0]
+        except FileNotFoundError:
+            return None
+
     path = ctypes.create_unicode_buffer(260)
     require(ctypes.windll.shell32.SHGetFolderPathW(None, 2, None, 0, path) == 0,
             "Cannot locate Start Menu programs")
     shortcut = Path(path.value) / "Riff.lnk"
     require(registration() is None and not shortcut.exists(),
             "Use a clean Windows account for the installer test. Riff is already registered.")
+    original_handler = protocol_command()
+    require(previous is None or original_handler is None,
+            "The previous installer may overwrite an existing Deezer protocol handler.")
     folder = work / "Riff Desktop"
     uninstall = folder / "Uninstall.exe"
     try:
@@ -180,6 +214,7 @@ def windows(work, dist, previous, repo):
                 version = winreg.QueryValueEx(entry, "DisplayVersion")[0]
                 if setup != previous:
                     require(version == package.RELEASE, "Wrong registry version")
+                    require(protocol_command() == original_handler, "Unexpected Deezer protocol handler")
                     for name, value in (("InstallLocation", str(folder)),
                                         ("QuietUninstallString", f'"{uninstall}" /S')):
                         require(winreg.QueryValueEx(entry, name)[0] == value, f"Bad {name}")
@@ -189,7 +224,8 @@ def windows(work, dist, previous, repo):
             copy = work / "Remove Riff.exe"
             shutil.copy2(uninstall, copy)
             subprocess.run(nsis(copy, "_?", folder), check=True, timeout=120)
-    require(not folder.exists() and registration() is None and not shortcut.exists(),
+    require(not folder.exists() and registration() is None and not shortcut.exists()
+            and protocol_command() == original_handler,
             "Incomplete Windows uninstall")
 
 
