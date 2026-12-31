@@ -82,6 +82,13 @@ impl Profile {
             }
             Err(TryLockError::WouldBlock) => {
                 if let Some(arl) = clean_auth {
+                    riff_protocol::diag_log(
+                        "handoff",
+                        &format!(
+                            "delivering deezer://autolog token len={} to running instance",
+                            arl.len()
+                        ),
+                    );
                     let payload = format!("deezer://autolog/{arl}");
                     let _ = atomic_write(&dir.join("incoming-auth"), payload.as_bytes());
                 }

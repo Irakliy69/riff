@@ -76,7 +76,14 @@
     // Only the numeric profile ID is relevant. Never inspect a login input,
     // credentials, the cookie jar, storage, requests or private endpoints.
     const own = find('.sidebar-user a[href*="/profile/"],[data-testid="user-menu"] a[href*="/profile/"],a[data-testid="profile-link"]');
-    const rawUser = safe(() => window.USER?.USER_ID);
+    const layerUser = safe(() => {
+      if (!Array.isArray(window.dataLayer)) return undefined;
+      for (const entry of window.dataLayer) {
+        if (entry && entry.deezer_user_id !== undefined) return entry.deezer_user_id;
+      }
+      return undefined;
+    });
+    const rawUser = safe(() => window.USER?.USER_ID) ?? layerUser;
     const profile_id = numeric(rawUser) || idFromLink(own, "profile");
     const mustChoose = !!find('[data-testid="profile-selector"],.modal-profiles,[data-testid="choose-profile"]');
     const authenticated = !mustChoose && (profile_id || find('[data-testid="user-menu"],[data-testid="profile-button"],.sidebar-user .avatar'));

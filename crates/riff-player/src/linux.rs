@@ -3,7 +3,8 @@ use glib::Propagation;
 use gtk::{gdk, prelude::*};
 use javascriptcore::ValueExt;
 use riff_protocol::{
-    Geometry, Transport, external_link, is_identity_provider, is_internal, parse_arl,
+    Geometry, PERSISTED_AUTH_COOKIES, Transport, autolog_url, diag_log, external_link,
+    is_identity_provider, is_internal, parse_arl, redact_url_for_log,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -34,13 +35,14 @@ pub(super) fn run(launch: Launch) -> Result<()> {
     {
         window.set_icon(icon.pixbuf().as_ref());
     }
-    let (bar, badge) = toolbar(&web);
+    let last_arl = Rc::new(RefCell::new(launch.arl.as_deref().and_then(parse_arl)));
+    let (bar, badge) = toolbar(&web, last_arl.clone());
     set_theme(&bar, launch.theme);
     window.set_titlebar(Some(&bar));
     window.add(&web);
 
-    let initial_arl = launch.arl.as_deref().and_then(parse_arl);
-    let initial_url = launch.url().to_owned();
+    let initial_arl = last_arl.borrow().clone();
+    let initial_url = launch.initial_url();
     let state = Rc::new(RefCell::new(Sampling::new(&launch)));
     let geometry = Rc::new(Cell::new(initial));
     observe(&window, &web, &bar, geometry.clone());
@@ -54,6 +56,7 @@ pub(super) fn run(launch: Launch) -> Result<()> {
         (tx, rx),
         initial_arl.clone(),
         initial_url.clone(),
+        last_arl,
     )?;
     if !launch.hidden {
         window.show_all();
@@ -179,15 +182,74 @@ async fn clear_cookies(view: &WebView) {
     }
 }
 
-async fn apply_arl(view: &WebView, arl: &str) {
+async fn apply_arl(view: &WebView, arl: &str, last_arl: &RefCell<Option<String>>) {
+    *last_arl.borrow_mut() = Some(arl.to_owned());
     clear_cookies(view).await;
     let Some(cookies) = view.web_context().and_then(|c| c.cookie_manager()) else {
         return;
     };
-    let mut cookie = soup::Cookie::new("arl", arl, ".deezer.com", "/", 180 * 24 * 3600);
+    let mut cookie = soup::Cookie::new("arl", arl, ".deezer.com", "/", -1);
     cookie.set_secure(true);
     cookie.set_http_only(true);
     let _ = cookies.add_cookie_future(&mut cookie).await;
+    diag_log(
+        "player",
+        &format!("apply_arl len={} -> autolog_url", arl.len()),
+    );
+}
+
+async fn persist_auth_cookies(view: &WebView, last_arl: &RefCell<Option<String>>) {
+    let Some(cookies) = view.web_context().and_then(|c| c.cookie_manager()) else {
+        return;
+    };
+    let mut has_jwt = false;
+    let mut has_arl = false;
+    let mut seen = Vec::new();
+    for uri in ["https://www.deezer.com/", "https://account.deezer.com/"] {
+        let Ok(list) = cookies.cookies_future(uri).await else {
+            continue;
+        };
+        for mut cookie in list {
+            let Some(name) = cookie.name() else { continue };
+            let name_str = name.as_str();
+            if matches!(name_str, "jwt" | "jwt-Deezer") {
+                has_jwt = true;
+            }
+            if name_str == "arl" {
+                has_arl = true;
+                if let Some(val) = cookie.value()
+                    && !val.is_empty()
+                {
+                    *last_arl.borrow_mut() = Some(val.to_string());
+                }
+            }
+            if PERSISTED_AUTH_COOKIES.contains(&name_str) {
+                if !seen.iter().any(|s: &String| s == name_str) {
+                    seen.push(name_str.to_owned());
+                }
+                if cookie.expires().is_none() {
+                    cookie.set_max_age(180 * 24 * 3600);
+                    let _ = cookies.add_cookie_future(&mut cookie).await;
+                }
+            }
+        }
+    }
+    let saved = if has_jwt && !has_arl {
+        last_arl.borrow().clone()
+    } else {
+        None
+    };
+    if let Some(arl) = saved {
+        let mut cookie = soup::Cookie::new("arl", &arl, ".deezer.com", "/", 180 * 24 * 3600);
+        cookie.set_secure(true);
+        cookie.set_http_only(true);
+        let _ = cookies.add_cookie_future(&mut cookie).await;
+        seen.push("arl(restored)".into());
+    }
+    diag_log(
+        "player",
+        &format!("player_loaded auth_cookies={seen:?} jwt={has_jwt}"),
+    );
 }
 
 fn decide(
@@ -210,16 +272,18 @@ fn decide(
         return true;
     };
     let url = raw.as_str();
-    if let Some(arl) = parse_arl(url) {
+    if url
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("deezer://"))
+    {
         decision.ignore();
-        let _ = commands.try_send(Command::Authenticate(arl));
-        return true;
-    }
-    if let Some(rest) = url.strip_prefix("deezer://") {
-        decision.ignore();
-        let target = format!("https://{rest}");
-        if is_internal(&target) {
-            web.load_uri(&target);
+        if let Some(arl) = parse_arl(url) {
+            let _ = commands.try_send(Command::Authenticate(arl));
+        } else if let Some(rest) = url.get(9..) {
+            let target = format!("https://{rest}");
+            if is_internal(&target) {
+                web.load_uri(&target);
+            }
         }
         return true;
     }
@@ -227,6 +291,10 @@ fn decide(
         return false;
     }
     decision.ignore();
+    diag_log(
+        "player",
+        &format!("blocked_navigation uri={}", redact_url_for_log(url)),
+    );
     if is_identity_provider(url) {
         emit(Event::Browser);
     } else if action.is_user_gesture() {
@@ -249,7 +317,7 @@ fn set_theme(bar: &gtk::HeaderBar, theme: Theme) {
     }
 }
 
-fn toolbar(web: &WebView) -> (gtk::HeaderBar, gtk::Button) {
+fn toolbar(web: &WebView, last_arl: Rc<RefCell<Option<String>>>) -> (gtk::HeaderBar, gtk::Button) {
     let bar = gtk::HeaderBar::new();
     bar.set_show_close_button(true);
     bar.set_title(Some("Riff"));
@@ -333,7 +401,7 @@ fn toolbar(web: &WebView) -> (gtk::HeaderBar, gtk::Button) {
     back.set_sensitive(false);
     forward.set_sensitive(false);
     let status = badge.downgrade();
-    web.connect_load_changed(move |web, _| {
+    web.connect_load_changed(move |web, event| {
         back.set_sensitive(web.can_go_back());
         forward.set_sensitive(web.can_go_forward());
         let signed_area = web.uri().is_some_and(|s| is_player_url(&s));
@@ -341,6 +409,13 @@ fn toolbar(web: &WebView) -> (gtk::HeaderBar, gtk::Button) {
         lyrics.set_sensitive(signed_area);
         if !signed_area && let Some(status) = status.upgrade() {
             status.set_label("Звук");
+        }
+        if event == LoadEvent::Finished && signed_area {
+            let view = web.clone();
+            let remembered = last_arl.clone();
+            glib::MainContext::default().spawn_local(async move {
+                persist_auth_cookies(&view, &remembered).await;
+            });
         }
     });
     (bar, badge)
@@ -355,6 +430,7 @@ fn observe(
     let title = bar.downgrade();
     web.connect_uri_notify(move |web| {
         let uri = web.uri().unwrap_or_default();
+        diag_log("player", &format!("uri -> {}", redact_url_for_log(&uri)));
         if let Some(bar) = title.upgrade() {
             let host = url::Url::parse(&uri)
                 .ok()
@@ -460,6 +536,7 @@ fn wire_loop(
     ),
     initial_arl: Option<String>,
     initial_url: String,
+    last_arl: Rc<RefCell<Option<String>>>,
 ) -> Result<()> {
     let (tx, rx) = channel;
     listen(move |command| tx.send_blocking(command).is_ok())?;
@@ -469,7 +546,7 @@ fn wire_loop(
     let s = state.clone();
     glib::MainContext::default().spawn_local(async move {
         if let Some(arl) = initial_arl {
-            apply_arl(&view, &arl).await;
+            apply_arl(&view, &arl, &last_arl).await;
             view.load_uri(&initial_url);
         }
         while let Ok(command) = rx.recv().await {
@@ -506,12 +583,13 @@ fn wire_loop(
                 Command::Authenticate(raw) => {
                     if let Some(arl) = parse_arl(&raw) {
                         s.borrow_mut().selection = None;
-                        apply_arl(&view, &arl).await;
-                        view.load_uri(riff_protocol::HOME);
+                        apply_arl(&view, &arl, &last_arl).await;
+                        view.load_uri(&autolog_url(&arl));
                     }
                 }
                 Command::Logout => {
                     s.borrow_mut().selection = None;
+                    *last_arl.borrow_mut() = None;
                     clear_cookies(&view).await;
                     view.load_uri("about:blank");
                 }

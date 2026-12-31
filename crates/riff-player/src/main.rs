@@ -4,8 +4,8 @@ mod audio_test;
 
 use anyhow::{Context, Result};
 use riff_protocol::{
-    Command, Control, Event, Launch, MAX_FRAME, Playback, QualityRule, Theme, is_player_url,
-    is_resume_url, read_frame, write_frame,
+    Command, Control, Event, Launch, MAX_FRAME, Playback, QualityRule, Theme, is_account_login_url,
+    is_account_prompt_url, is_player_url, is_resume_url, read_frame, write_frame,
 };
 use std::io;
 use std::time::{Duration, Instant};
@@ -72,6 +72,8 @@ fn page(uri: &str) -> Event {
     Event::Page {
         player: is_player_url(uri),
         resume: is_resume_url(uri).then(|| uri.to_owned()),
+        login_form: is_account_login_url(uri),
+        account_prompt: is_account_prompt_url(uri),
     }
 }
 
@@ -207,14 +209,18 @@ mod tests {
             page(riff_protocol::LOGIN),
             Event::Page {
                 player: false,
-                resume: None
+                resume: None,
+                login_form: true,
+                account_prompt: false,
             }
         );
         assert_eq!(
             page("https://www.deezer.com/en/search/test"),
             Event::Page {
                 player: true,
-                resume: None
+                resume: None,
+                login_form: false,
+                account_prompt: false,
             }
         );
     }

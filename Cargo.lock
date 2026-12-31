@@ -4599,7 +4599,7 @@ dependencies = [
 
 [[package]]
 name = "riff"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4654,7 +4654,7 @@ dependencies = [
 
 [[package]]
 name = "riff-player"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4678,8 +4678,9 @@ dependencies = [
 
 [[package]]
 name = "riff-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "dirs",
  "serde",
  "serde_json",
  "url",

@@ -1,5 +1,10 @@
 # История версий
 
+## 0.1.1
+
+- Исправлен обмен токена входа через account.deezer.com/autolog и сохранение JWT-сессии между перезапусками.
+- Улучшена регистрация deezer:// на Linux для xdg-desktop-portal и добавлен диагностический лог ~/.cache/riff/riff.log.
+
 ## 0.1.0
 
 - Первая версия Riff для Windows, macOS и Linux.

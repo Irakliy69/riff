@@ -33,6 +33,19 @@ pub const HOME: &str = "https://www.deezer.com/en/";
 pub const LOGIN: &str = "https://account.deezer.com/en/login/";
 pub const DESKTOP_LOGIN: &str = "https://account.deezer.com/en/login/?source=electron&redirect_uri=https://www.deezer.com/desktop/login/electron/callback?source=electron";
 pub const MAX_MEDIA_MS: u32 = 24 * 60 * 60 * 1000;
+pub const PERSISTED_AUTH_COOKIES: &[&str] = &[
+    "arl",
+    "jwt",
+    "jwt-Deezer",
+    "refresh-token",
+    "refresh-token-Deezer",
+    "account_id",
+    "familyUserId",
+];
+
+pub fn autolog_url(arl: &str) -> String {
+    format!("https://account.deezer.com/autolog/?arl={arl}&appName=deezer&path=%2F")
+}
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Geometry {
@@ -85,14 +98,17 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn url(&self) -> &str {
-        if self.login && self.arl.is_none() {
-            LOGIN
+    pub fn initial_url(&self) -> String {
+        if let Some(arl) = self.arl.as_deref().and_then(parse_arl) {
+            autolog_url(&arl)
+        } else if self.login {
+            LOGIN.to_owned()
         } else {
             self.resume
                 .as_deref()
                 .filter(|s| is_resume_url(s))
                 .unwrap_or(HOME)
+                .to_owned()
         }
     }
 }
@@ -291,6 +307,10 @@ pub enum Event {
     Page {
         player: bool,
         resume: Option<String>,
+        #[serde(default)]
+        login_form: bool,
+        #[serde(default)]
+        account_prompt: bool,
     },
     Failed,
     Crashed,
@@ -342,7 +362,87 @@ fn https(raw: &str) -> Option<Url> {
 }
 
 pub fn is_player_url(raw: &str) -> bool {
-    https(raw).is_some_and(|url| matches!(url.domain(), Some("www.deezer.com" | "deezer.com")))
+    https(raw).is_some_and(|url| {
+        matches!(url.domain(), Some("www.deezer.com" | "deezer.com"))
+            && !url.path().starts_with("/autolog/")
+            && url.path() != "/autolog"
+    })
+}
+
+fn is_account_segment(path: &str, target: &str) -> bool {
+    let trimmed = path.trim_matches('/');
+    trimmed == target || trimmed.ends_with(&format!("/{target}"))
+}
+
+pub fn is_account_login_url(raw: &str) -> bool {
+    https(raw).is_some_and(|url| {
+        url.domain() == Some("account.deezer.com")
+            && (is_account_segment(url.path(), "login") || is_account_segment(url.path(), "signup"))
+    })
+}
+
+pub fn is_account_prompt_url(raw: &str) -> bool {
+    https(raw).is_some_and(|url| {
+        if url.domain() != Some("account.deezer.com") {
+            return false;
+        }
+        let path = url.path();
+        !is_account_segment(path, "autolog")
+            && !path.contains("/autolog/")
+            && !is_account_segment(path, "login")
+            && !is_account_segment(path, "signup")
+    })
+}
+
+pub fn redact_url_for_log(raw: &str) -> String {
+    if raw == "about:blank" {
+        return "about:blank".into();
+    }
+    let Ok(url) = Url::parse(raw) else {
+        return "<invalid-url>".into();
+    };
+    let host = url.host_str().unwrap_or("");
+    let path = if url.path().contains("autolog") {
+        "/autolog/[redacted]"
+    } else {
+        url.path()
+    };
+    format!("{}://{host}{path}", url.scheme())
+}
+
+/// Append a bounded, privacy-safe diagnostic line to `~/.cache/riff/riff.log` (never log tokens).
+pub fn diag_log(scope: &str, message: &str) {
+    use std::fs::{self, OpenOptions};
+    let Some(dir) = dirs::cache_dir().map(|d| d.join("riff")) else {
+        return;
+    };
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("riff.log");
+    if fs::metadata(&path).is_ok_and(|m| m.len() > 128 * 1024) {
+        let _ = fs::rename(&path, dir.join("riff.prev.log"));
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let Ok(mut file) = options.open(&path) else {
+        return;
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let clean: String = message
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(512)
+        .collect();
+    let _ = writeln!(file, "{ts} [{scope}] {clean}");
 }
 
 pub fn is_internal(raw: &str) -> bool {
@@ -501,8 +601,28 @@ mod tests {
     fn restrict_navigation() {
         assert!(is_internal(LOGIN));
         assert!(is_internal(DESKTOP_LOGIN));
+        assert!(is_internal(&autolog_url(
+            "0123456789abcdef0123456789abcdef"
+        )));
         assert!(is_internal("https://connect.deezer.com/oauth/auth.php"));
         assert!(is_player_url(HOME));
+        assert!(!is_player_url(
+            "https://www.deezer.com/autolog/0123456789abcdef0123456789abcdef"
+        ));
+        assert!(is_account_login_url(LOGIN));
+        assert!(is_account_login_url(
+            "https://account.deezer.com/en-us/login/?redirect_uri=%2F"
+        ));
+        assert!(!is_account_login_url(&autolog_url(
+            "0123456789abcdef0123456789abcdef"
+        )));
+        assert!(!is_account_prompt_url(&autolog_url(
+            "0123456789abcdef0123456789abcdef"
+        )));
+        assert!(!is_account_prompt_url(LOGIN));
+        assert!(is_account_prompt_url(
+            "https://account.deezer.com/en/profile"
+        ));
         assert!(!is_player_url(LOGIN));
         for uri in [
             "https://www.deezer.com.example.org",

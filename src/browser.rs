@@ -17,6 +17,7 @@ fn escape_desktop_exec(path: &str) -> String {
 #[cfg(target_os = "linux")]
 pub fn register_url_handler() {
     use crate::settings::atomic_write;
+    use std::path::Path;
     use std::process::{Command, Stdio};
 
     let Ok(exe) = std::env::current_exe() else {
@@ -28,37 +29,55 @@ pub fn register_url_handler() {
     else {
         return;
     };
-    let Some(apps_dir) = dirs::data_local_dir().map(|d| d.join("applications")) else {
-        return;
-    };
-    if std::fs::create_dir_all(&apps_dir).is_err() {
-        return;
+    if let Some(apps_dir) = dirs::data_local_dir().map(|d| d.join("applications")) {
+        // Remove any legacy NoDisplay handler so xdg-desktop-portal (Snap/Flatpak browsers)
+        // never hides Riff from custom URI scheme dispatch.
+        let _ = std::fs::remove_file(apps_dir.join("riff-deezer-handler.desktop"));
+        let system_packaged = exe == Path::new("/usr/lib/riff/riff")
+            && Path::new("/usr/share/applications/riff.desktop").is_file();
+        if !system_packaged && std::fs::create_dir_all(&apps_dir).is_ok() {
+            let desktop_path = apps_dir.join("riff.desktop");
+            let content = format!(
+                "[Desktop Entry]\n\
+                 Type=Application\n\
+                 Name=Riff\n\
+                 GenericName=Deezer desktop player\n\
+                 GenericName[ru]=Плеер для Deezer\n\
+                 Icon=riff\n\
+                 Terminal=false\n\
+                 StartupWMClass=riff\n\
+                 Categories=AudioVideo;Audio;Player;\n\
+                 Exec=\"{}\" %u\n\
+                 MimeType=x-scheme-handler/deezer;\n",
+                escape_desktop_exec(exe_str)
+            );
+            let unchanged = std::fs::read(&desktop_path)
+                .ok()
+                .is_some_and(|existing| existing == content.as_bytes());
+            if !unchanged {
+                let _ = atomic_write(&desktop_path, content.as_bytes());
+            }
+        }
+        let _ = Command::new("update-desktop-database")
+            .arg(&apps_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
-    let desktop_name = "riff-deezer-handler.desktop";
-    let desktop_path = apps_dir.join(desktop_name);
-    let content = format!(
-        "[Desktop Entry]\n\
-         Type=Application\n\
-         Name=Riff\n\
-         NoDisplay=true\n\
-         Terminal=false\n\
-         StartupWMClass=riff\n\
-         Exec=\"{}\" %u\n\
-         MimeType=x-scheme-handler/deezer;\n",
-        escape_desktop_exec(exe_str)
-    );
-    let unchanged = std::fs::read(&desktop_path)
-        .ok()
-        .is_some_and(|existing| existing == content.as_bytes());
-    if !unchanged && atomic_write(&desktop_path, content.as_bytes()).is_err() {
-        return;
-    }
-    let _ = Command::new("xdg-mime")
-        .args(["default", desktop_name, "x-scheme-handler/deezer"])
+    let status = Command::new("xdg-mime")
+        .args(["default", "riff.desktop", "x-scheme-handler/deezer"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    riff_protocol::diag_log(
+        "browser",
+        &format!(
+            "register_url_handler exe={exe_str} xdg_mime_ok={}",
+            status.is_ok_and(|s| s.success())
+        ),
+    );
 }
 
 #[cfg(windows)]
@@ -178,8 +197,10 @@ pub fn install_apple_url_handler(tx: crate::Sender) {
 
 pub fn open_login() -> Result<()> {
     register_url_handler();
-    open::that_detached(riff_protocol::DESKTOP_LOGIN)
-        .map_err(|_| anyhow::anyhow!("could not open default browser"))
+    let res = open::that_detached(riff_protocol::DESKTOP_LOGIN)
+        .map_err(|_| anyhow::anyhow!("could not open default browser"));
+    riff_protocol::diag_log("browser", &format!("open_login ok={}", res.is_ok()));
+    res
 }
 
 pub fn clear_web_profile() {

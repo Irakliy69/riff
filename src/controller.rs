@@ -659,10 +659,52 @@ impl Controller {
                     self.save();
                 }
             }
-            Event::Page { player, resume } => {
+            Event::Page {
+                player,
+                resume,
+                login_form,
+                account_prompt,
+            } => {
                 self.player_page = player;
                 self.last_sample = None;
                 self.resume = resume.filter(|s| riff_protocol::is_resume_url(s));
+                if self.auth_attempt.is_some() {
+                    if login_form {
+                        riff_protocol::diag_log(
+                            "app",
+                            "autolog redirected to login_form (token rejected)",
+                        );
+                        self.auth_attempt = None;
+                        self.login_pending = false;
+                        self.session.take();
+                        self.ui.running(self.local.is_some());
+                        self.ui.panel().set_loading(false);
+                        self.ui.panel().set_link_info(
+                            "Ссылка для входа устарела или токен ARL недействителен. Войдите в браузере заново."
+                                .into(),
+                        );
+                        if !self.service_view {
+                            self.ui.page(0);
+                        }
+                        self.watch();
+                        return;
+                    } else if account_prompt {
+                        riff_protocol::diag_log(
+                            "app",
+                            "autolog reached account_prompt (showing window for profile/consent)",
+                        );
+                        self.auth_attempt = None;
+                        self.ui.panel().set_loading(false);
+                        self.ui.panel().set_link_info(
+                            "Выберите свой профиль в открывшемся окне Deezer.".into(),
+                        );
+                        if !self.full_visible {
+                            self.open_player(false);
+                        }
+                        self.watch();
+                        return;
+                    }
+                }
                 if !player {
                     if self.auth_attempt.is_none() {
                         self.set_connected(false);
@@ -856,6 +898,10 @@ impl Controller {
         }
         if self.profile.take_wakeup() {
             if let Some(arl) = self.profile.take_auth() {
+                riff_protocol::diag_log(
+                    "app",
+                    &format!("incoming_auth wakeup received len={}", arl.len()),
+                );
                 if !self.service_view {
                     present(self.ui.studio.window());
                 }
@@ -866,8 +912,9 @@ impl Controller {
         }
         if self
             .auth_attempt
-            .is_some_and(|at| now.saturating_duration_since(at) > Duration::from_secs(25))
+            .is_some_and(|at| now.saturating_duration_since(at) > Duration::from_secs(40))
         {
+            riff_protocol::diag_log("app", "auth_attempt timed out after 40s");
             self.auth_attempt = None;
             self.ui.panel().set_loading(false);
             self.ui.panel().set_link_info(
@@ -1227,6 +1274,12 @@ impl Controller {
 
     fn service_snapshot(&mut self, info: &Playback) -> bool {
         if let Some(true) = info.signed_in {
+            if !self.ui.studio.get_connected() || self.login_pending {
+                riff_protocol::diag_log(
+                    "app",
+                    &format!("signed_in confirmed profile_id={:?}", info.profile_id),
+                );
+            }
             self.auth_attempt = None;
             self.set_connected(true);
             self.music.profile = info.profile_id;
@@ -1265,6 +1318,10 @@ impl Controller {
                 }
             }
             if self.auth_attempt.take().is_some() {
+                riff_protocol::diag_log(
+                    "app",
+                    "player snapshot reported signed_in=false during auth_attempt",
+                );
                 self.login_pending = false;
                 self.session.take();
                 self.ui.running(self.local.is_some());
@@ -1329,6 +1386,13 @@ impl Controller {
 
     fn authenticate(&mut self, raw: &str) {
         let Some(arl) = riff_protocol::parse_arl(raw) else {
+            riff_protocol::diag_log(
+                "app",
+                &format!(
+                    "authenticate rejected unparseable input len={}",
+                    raw.trim().len()
+                ),
+            );
             self.ui.panel().set_link_info(
                 "Скопируйте адрес кнопки «Открыть приложение» (deezer://autolog/…) или cookie arl и нажмите «Вставить»."
                     .into(),
@@ -1342,6 +1406,14 @@ impl Controller {
             self.issue("Дождитесь окончания проверки FLAC.");
             return;
         }
+        riff_protocol::diag_log(
+            "app",
+            &format!(
+                "authenticate started len={} session_alive={}",
+                arl.len(),
+                self.session.is_some() && !self.hibernating
+            ),
+        );
         self.login_pending = true;
         self.auth_attempt = Some(Instant::now());
         self.ui.panel().set_linking(true);

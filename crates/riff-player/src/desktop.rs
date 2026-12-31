@@ -2,7 +2,8 @@
 use super::*;
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use riff_protocol::{
-    Geometry, Transport, external_link, is_identity_provider, is_internal, parse_arl,
+    Geometry, PERSISTED_AUTH_COOKIES, Transport, autolog_url, diag_log, external_link,
+    is_identity_provider, is_internal, parse_arl, redact_url_for_log,
 };
 use std::sync::Arc;
 use tao::{
@@ -95,10 +96,11 @@ fn create_webview(
     let nav = proxy.clone();
     let auth_nav = proxy.clone();
     let deep_nav = proxy.clone();
+    let owned_initial = launch.initial_url();
     let initial_url = if launch.arl.is_some() {
         "about:blank"
     } else {
-        launch.url()
+        owned_initial.as_str()
     };
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(initial_url)
@@ -109,20 +111,27 @@ fn create_webview(
         .with_download_started_handler(|_, _| false)
         .with_initialization_script_for_main_only(bridge(launch.quality, launch.theme), true)
         .with_navigation_handler(move |url| {
-            if let Some(arl) = parse_arl(&url) {
-                let _ = auth_nav.send_event(Message::Authenticate(arl));
-                return false;
-            }
-            if let Some(rest) = url.strip_prefix("deezer://") {
-                let target = format!("https://{rest}");
-                if is_internal(&target) {
-                    let _ = deep_nav.send_event(Message::Navigate(target));
+            if url
+                .get(..9)
+                .is_some_and(|p| p.eq_ignore_ascii_case("deezer://"))
+            {
+                if let Some(arl) = parse_arl(&url) {
+                    let _ = auth_nav.send_event(Message::Authenticate(arl));
+                } else if let Some(rest) = url.get(9..) {
+                    let target = format!("https://{rest}");
+                    if is_internal(&target) {
+                        let _ = deep_nav.send_event(Message::Navigate(target));
+                    }
                 }
                 return false;
             }
             if is_internal(&url) || url == "about:blank" {
                 return true;
             }
+            diag_log(
+                "player",
+                &format!("blocked_navigation uri={}", redact_url_for_log(&url)),
+            );
             // Wry does not expose a trusted user-gesture flag here. Do not let
             // redirects open arbitrary browser tabs.
             if is_identity_provider(&url) {
@@ -131,12 +140,17 @@ fn create_webview(
             false
         })
         .with_new_window_req_handler(move |url, _| {
-            if let Some(arl) = parse_arl(&url) {
-                let _ = nav.send_event(Message::Authenticate(arl));
-            } else if let Some(rest) = url.strip_prefix("deezer://") {
-                let target = format!("https://{rest}");
-                if is_internal(&target) {
-                    let _ = nav.send_event(Message::Navigate(target));
+            if url
+                .get(..9)
+                .is_some_and(|p| p.eq_ignore_ascii_case("deezer://"))
+            {
+                if let Some(arl) = parse_arl(&url) {
+                    let _ = nav.send_event(Message::Authenticate(arl));
+                } else if let Some(rest) = url.get(9..) {
+                    let target = format!("https://{rest}");
+                    if is_internal(&target) {
+                        let _ = nav.send_event(Message::Navigate(target));
+                    }
                 }
             } else if is_internal(&url) {
                 let _ = nav.send_event(Message::Navigate(url));
@@ -148,8 +162,17 @@ fn create_webview(
             NewWindowResponse::Deny
         })
         .with_on_page_load_handler(move |status, url| {
+            let finished = matches!(status, PageLoadEvent::Finished);
+            diag_log(
+                "player",
+                &format!(
+                    "load {} -> {}",
+                    if finished { "done" } else { "start" },
+                    redact_url_for_log(&url)
+                ),
+            );
             emit(page(&url));
-            let _ = proxy.send_event(Message::Load(matches!(status, PageLoadEvent::Finished)));
+            let _ = proxy.send_event(Message::Load(finished));
         });
     #[cfg(target_os = "windows")]
     let builder = {
@@ -169,16 +192,77 @@ fn clear_cookies(web: &WebView) {
 
 fn apply_arl(web: &WebView, arl: &str) {
     clear_cookies(web);
-    let expires =
-        wry::cookie::time::OffsetDateTime::now_utc() + wry::cookie::time::Duration::days(180);
     let cookie = wry::cookie::Cookie::build(("arl", arl))
         .domain(".deezer.com")
         .path("/")
         .secure(true)
         .http_only(true)
-        .expires(expires)
         .build();
     let _ = web.set_cookie(&cookie);
+    diag_log(
+        "player",
+        &format!("apply_arl len={} -> autolog_url", arl.len()),
+    );
+}
+
+fn persist_auth_cookies(web: &WebView, last_arl: &mut Option<String>) {
+    let Ok(cookies) = web.cookies() else {
+        return;
+    };
+    let expires =
+        wry::cookie::time::OffsetDateTime::now_utc() + wry::cookie::time::Duration::days(180);
+    let mut has_jwt = false;
+    let mut has_arl = false;
+    for cookie in cookies {
+        let Some(domain) = cookie.domain() else {
+            continue;
+        };
+        if domain != "deezer.com" && !domain.ends_with(".deezer.com") {
+            continue;
+        }
+        let name = cookie.name();
+        if matches!(name, "jwt" | "jwt-Deezer") {
+            has_jwt = true;
+        }
+        if name == "arl" {
+            has_arl = true;
+            if !cookie.value().is_empty() {
+                *last_arl = Some(cookie.value().to_owned());
+            }
+        }
+        if PERSISTED_AUTH_COOKIES.contains(&name)
+            && cookie.expires_datetime().is_none()
+            && cookie.max_age().is_none()
+        {
+            let mut builder = wry::cookie::Cookie::build((name, cookie.value()))
+                .domain(domain)
+                .path(cookie.path().unwrap_or("/"))
+                .expires(expires);
+            if let Some(secure) = cookie.secure() {
+                builder = builder.secure(secure);
+            }
+            if let Some(http_only) = cookie.http_only() {
+                builder = builder.http_only(http_only);
+            }
+            if let Some(same_site) = cookie.same_site() {
+                builder = builder.same_site(same_site);
+            }
+            let _ = web.set_cookie(&builder.build());
+        }
+    }
+    if has_jwt
+        && !has_arl
+        && let Some(arl) = last_arl.as_deref()
+    {
+        let restored = wry::cookie::Cookie::build(("arl", arl))
+            .domain(".deezer.com")
+            .path("/")
+            .secure(true)
+            .http_only(true)
+            .expires(expires)
+            .build();
+        let _ = web.set_cookie(&restored);
+    }
 }
 
 fn control(web: &WebView, action: Control) {
@@ -214,10 +298,11 @@ pub(super) fn run(launch: Launch) -> Result<()> {
         .build(&event_loop)?;
     let menu = menu(&window, proxy.clone())?;
     let mut context = WebContext::new(Some(profile_dir()?));
+    let mut last_arl = launch.arl.as_deref().and_then(parse_arl);
     let web = create_webview(&window, &mut context, &launch, proxy.clone())?;
-    if let Some(arl) = launch.arl.as_deref().and_then(parse_arl) {
-        apply_arl(&web, &arl);
-        let _ = web.load_url(launch.url());
+    if let Some(arl) = last_arl.as_deref() {
+        apply_arl(&web, arl);
+        let _ = web.load_url(&launch.initial_url());
     }
     let input = proxy.clone();
     listen(move |command| input.send_event(Message::Command(command)).is_ok())?;
@@ -287,12 +372,14 @@ pub(super) fn run(launch: Launch) -> Result<()> {
                     Command::Authenticate(raw) => {
                         if let Some(arl) = parse_arl(&raw) {
                             state.selection = None;
+                            last_arl = Some(arl.clone());
                             apply_arl(&web, &arl);
-                            let _ = web.load_url(riff_protocol::HOME);
+                            let _ = web.load_url(&autolog_url(&arl));
                         }
                     }
                     Command::Logout => {
                         state.selection = None;
+                        last_arl = None;
                         clear_cookies(&web);
                         let _ = web.clear_all_browsing_data();
                         let _ = web.load_url("about:blank");
@@ -350,14 +437,18 @@ pub(super) fn run(launch: Launch) -> Result<()> {
             }
             NativeEvent::UserEvent(Message::Authenticate(arl)) => {
                 state.selection = None;
+                last_arl = Some(arl.clone());
                 apply_arl(&web, &arl);
-                let _ = web.load_url(riff_protocol::HOME);
+                let _ = web.load_url(&autolog_url(&arl));
             }
             NativeEvent::UserEvent(Message::Load(complete)) => {
                 loaded = complete;
                 generation = generation.wrapping_add(1);
                 state.pending = false;
                 if web.url().is_ok_and(|s| is_player_url(&s)) {
+                    if complete {
+                        persist_auth_cookies(&web, &mut last_arl);
+                    }
                     let _ = web.evaluate_script(&state.configure_script());
                 }
                 state.refresh();

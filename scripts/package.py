@@ -67,6 +67,16 @@ def linux(bindir, output, stage):
         " Native mini player with FLAC diagnostics, MPRIS, tray and release notifications.\n",
         encoding="utf-8",
     )
+    for hook in ("postinst", "postrm"):
+        script = stage / "DEBIAN" / hook
+        script.write_text(
+            "#!/bin/sh\nset -e\n"
+            "if command -v update-desktop-database >/dev/null 2>&1; then\n"
+            "  update-desktop-database -q /usr/share/applications || true\n"
+            "fi\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
     deb = output / f"Riff_{RELEASE}_amd64.deb"
     run("dpkg-deb", "--root-owner-group", "-Zxz", "-z5", "--build", stage, deb,
         env={**os.environ, "DPKG_DEB_THREADS_MAX": "2"})

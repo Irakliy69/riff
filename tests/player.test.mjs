@@ -250,4 +250,9 @@ test("account detects guest USER_ID, signed-in profile, and Family profile selec
   assert.equal(run("snapshot").signed_in, true);
   assert.equal(run("snapshot").profile_id, 424242);
   assert.equal(run("snapshot").choose_profile, false);
+
+  delete context.USER;
+  context.dataLayer = [{ deezer_user_id: 987654 }];
+  assert.equal(run("snapshot").signed_in, true);
+  assert.equal(run("snapshot").profile_id, 987654);
 });
