@@ -2,6 +2,7 @@ use crate::{pipe::Pipe, profile::Profile};
 use anyhow::{Context, Result, ensure};
 use riff_protocol::{Control, Launch, MAX_FRAME, Playback, player_script};
 use serde_json::{Value, json};
+use std::sync::{Arc, atomic::AtomicBool};
 
 /// Own exactly one new target in the playback browser. Never enumerate
 /// tabs, connect to another process, inspect network traffic or attach to
@@ -16,16 +17,19 @@ pub(crate) struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
-    pub(crate) fn new(profile: &'a Profile, launch: &Launch) -> Result<Self> {
-        let mut pipe = Pipe::launch(profile.player())?;
+    pub(crate) fn new(
+        profile: &'a Profile,
+        launch: &Launch,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<Self> {
         let geometry = launch.geometry.bounded();
-        let info = pipe.request(
-            "Target.createTarget",
+        let (mut pipe, info) = Pipe::open(
+            || profile.player(),
             json!({
                 "url":"about:blank", "newWindow":true, "windowState":"minimized",
                 "width":geometry.width, "height":geometry.height,
             }),
-            None,
+            stopped,
         )?;
         let target = info["targetId"]
             .as_str()

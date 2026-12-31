@@ -31,9 +31,22 @@ fn main() -> Result<()> {
     let launch = read_frame::<_, Launch>(&mut io::stdin().lock())?
         .context("missing player configuration")?;
     if browser {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let shutdown = stopped.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(24);
-        listen(move |command| sender.send(command).is_ok())?;
-        if let Err(failure) = riff_browser::run(launch, receiver, emit) {
+        listen(move |command| {
+            if command == Command::Quit {
+                shutdown.store(true, Ordering::Relaxed);
+            }
+            sender.send(command).is_ok()
+        })?;
+        if let Err(failure) = riff_browser::run(launch, receiver, stopped.clone(), emit)
+            && !stopped.load(Ordering::Relaxed)
+        {
             emit(Event::BrowserFailed(failure));
         }
         return Ok(());

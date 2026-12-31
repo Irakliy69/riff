@@ -8,10 +8,13 @@ URL parameters or browser output. No credentials or music are used.
 import argparse
 import ctypes
 from ctypes import wintypes
+import json
 import os
 from pathlib import Path
+import queue
 import subprocess
 import tempfile
+import threading
 import time
 
 
@@ -70,12 +73,82 @@ def check_login(program, label):
             return matched and closed
 
 
+def check_helper(program):
+    """Run the shipping helper on a clean runner, as the desktop UI does."""
+    if (Path(os.environ["LOCALAPPDATA"]) / "riff" / "browser").exists():
+        raise SystemExit("Expected a fresh Riff profile")
+    events = queue.SimpleQueue()
+    launch = dict(geometry=dict(width=1080, height=720, maximized=False),
+                  login=True, economy=True, hidden=True, resume=None)
+
+    def send(command):
+        helper.stdin.write(json.dumps(command).encode() + b"\n")
+        helper.stdin.flush()
+
+    def read():
+        for line in helper.stdout:
+            events.put(json.loads(line))
+        events.put(None)
+
+    def expect(name, timeout):
+        event = events.get(timeout=timeout)
+        if event != name:
+            # Only print the failure enum, never page or account data.
+            reason = event.get("BrowserFailed") if isinstance(event, dict) else None
+            raise RuntimeError(f"Expected {name}, failure={reason}")
+        print(f"Riff helper: {name}", flush=True)
+
+    with subprocess.Popen([program, "--browser"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW) as helper:
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            send(launch)
+            expect("SigningIn", 15)
+            # Only look at the direct child of our own helper. Do not query
+            # command lines or enumerate pages in the user's browser.
+            child = subprocess.check_output([
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                f'Get-CimInstance Win32_Process -Filter "ParentProcessId = {helper.pid}" '
+                '| Select-Object -ExpandProperty ProcessId',
+            ], text=True, timeout=15)
+            children = [int(value) for value in child.split()]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if any("Deezer" in title and "://" not in title
+                       for pid in children for _, title in windows(pid)):
+                    break
+                time.sleep(0.15)
+            else:
+                raise RuntimeError("The Riff sign-in window did not show Deezer")
+            print("Riff helper: Deezer window ready, confirming as a guest", flush=True)
+            send("ConfirmLogin")
+            expect("CheckingAccount", 12)
+            expect("Ready", 65)
+        finally:
+            if helper.poll() is None:
+                try:
+                    send("Quit")
+                    helper.wait(timeout=8)
+                except (BrokenPipeError, subprocess.TimeoutExpired):
+                    helper.kill()
+                    helper.wait()
+            reader.join(timeout=5)
+        if helper.returncode or reader.is_alive():
+            raise RuntimeError("Riff helper failed to release its control pipes")
+        print("Riff helper: shutdown OK")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true", help="Open the public Deezer sign-in page")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true", help="Open the public Deezer sign-in page")
+    mode.add_argument("--player", type=Path, help="Check the release helper on the public sign-in page")
     args = parser.parse_args()
     if os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Run the Windows login check on a disposable GitHub runner.")
+    if args.player:
+        return check_helper(args.player.resolve(strict=True))
     roots = [Path(os.environ[key]) for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
     browsers = {}
     for label, rel in [("Chrome", "Google/Chrome/Application/chrome.exe"),

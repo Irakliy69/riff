@@ -118,6 +118,9 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build both executables
         run: cargo build --workspace --locked --release
+      - name: Open Deezer and confirm guest sign-in with the Windows release helper
+        if: runner.os == 'Windows' && inputs.browser
+        run: python scripts/smoke_windows_browser.py --player target/release/riff-player.exe
       - name: Exercise the native player under X11
         if: runner.os == 'Linux'
         run: |

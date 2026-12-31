@@ -14,6 +14,7 @@ use profile::Profile;
 use riff_protocol::{BrowserFailure, Command, Event, Launch, Playback, Transport};
 use state::{Action, Identity, State};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 use window::{Page, Window};
 
@@ -33,7 +34,7 @@ fn sign_in(
         .spawn()
         .map_err(|_| BrowserFailure::Unavailable)?;
     let start = Instant::now();
-    let mut closing = false;
+    let mut closing_until = None;
     let mut confirm_until = None;
     emit(Event::SigningIn);
     loop {
@@ -45,7 +46,7 @@ fn sign_in(
         }
         let stop = match commands.recv_timeout(Duration::from_millis(180)) {
             Ok(Command::ConfirmLogin) => {
-                if !closing {
+                if closing_until.is_none() {
                     confirm_until = Some(Instant::now() + Duration::from_secs(3));
                 }
                 false
@@ -54,19 +55,24 @@ fn sign_in(
             Err(RecvTimeoutError::Disconnected) => true,
             Err(RecvTimeoutError::Timeout) => false,
         };
-        // A window can still be opening on Windows. Only stop trying after
-        // delivery, and never send a second signal to a closing process.
+        // A window can still be opening on Windows. Do not send a second
+        // signal automatically after delivery. A prompt might have kept
+        // the window open, so allow the user to confirm again afterwards.
         if let Some(deadline) = confirm_until {
             if login::close(&child) {
-                closing = true;
+                closing_until = Some(Instant::now() + Duration::from_secs(5));
                 confirm_until = None;
             } else if Instant::now() >= deadline {
                 confirm_until = None;
                 emit(Event::SigningIn);
             }
         }
+        if closing_until.is_some_and(|deadline| Instant::now() >= deadline) {
+            closing_until = None;
+            emit(Event::SigningIn);
+        }
         if stop || start.elapsed() > LOGIN_TIMEOUT {
-            if !closing {
+            if closing_until.is_none() {
                 login::close(&child);
             }
             login::finish(&mut child);
@@ -82,8 +88,11 @@ fn sign_in(
 pub fn run(
     launch: Launch,
     commands: Receiver<Command>,
+    stopped: Arc<AtomicBool>,
     emit: fn(Event),
 ) -> Result<(), BrowserFailure> {
+    #[cfg(windows)]
+    profile::isolate_control_pipes().map_err(|_| BrowserFailure::Unavailable)?;
     let profile = Profile::open()?;
     let mut state = State::new(launch);
     if state.settings.login && !sign_in(&profile, &mut state, &commands, emit)? {
@@ -91,7 +100,7 @@ pub fn run(
     }
     emit(Event::CheckingAccount);
     let mut window =
-        Window::new(&profile, &state.settings).map_err(|_| BrowserFailure::Unavailable)?;
+        Window::new(&profile, &state.settings, stopped).map_err(|_| BrowserFailure::Unavailable)?;
     window
         .open_home()
         .map_err(|_| BrowserFailure::PageUnavailable)?;

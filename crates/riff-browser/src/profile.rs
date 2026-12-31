@@ -4,6 +4,31 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Our standard streams are the private channel to the desktop UI. Do not
+/// let any browser inherit those handles when it is started on Windows.
+#[cfg(windows)]
+pub(crate) fn isolate_control_pipes() -> std::io::Result<()> {
+    use std::{io, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: the helper owns these streams throughout its lifetime.
+        // This only clears the inheritance bit, leaving the stream usable.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// This is the only browser profile the player may open. The browser manages
 /// the session. Riff never imports credentials, reads the profile or attaches
 /// to an existing browser. A lock spans the transition between the two runs.

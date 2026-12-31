@@ -5,15 +5,18 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
 use std::process::{Child, Command};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_PACKET: usize = 256 * 1024;
-// The first window also pays for OS launch checks, profile initialization
-// and starting the renderer. Ordinary controls keep the shorter deadline.
+// Cold startup includes OS launch checks and profile initialization.
+const FIRST_ATTEMPT: Duration = Duration::from_secs(15);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+const STOP_CHECK: Duration = Duration::from_millis(100);
 
 // Chromium's pipe contract is also used by ChromeDriver, see
 // chrome/test/chromedriver/net/pipe_builder.cc.
@@ -73,14 +76,64 @@ fn spawn(mut command: Command, input: PipeReader, output: PipeWriter) -> io::Res
 
 fn packet(reader: &mut impl BufRead) -> Option<Value> {
     let mut buffer = Vec::new();
-    let length = reader
-        .take((MAX_PACKET + 1) as u64)
-        .read_until(0, &mut buffer)
-        .ok()?;
-    if length > MAX_PACKET || buffer.pop()? != 0 {
-        return None;
+    loop {
+        let length = reader
+            .take((MAX_PACKET + 1) as u64)
+            .read_until(0, &mut buffer)
+            .ok()?;
+        if length > MAX_PACKET {
+            // A Page event (e.g. a frame with a data: URL) can be huge.
+            // Drain just that packet, without retaining its contents.
+            if buffer.last() != Some(&0) {
+                reader.skip_until(0).ok()?;
+            }
+            buffer.clear();
+            continue;
+        }
+        if buffer.pop()? != 0 {
+            return None;
+        }
+        return serde_json::from_slice(&buffer).ok();
     }
-    serde_json::from_slice(&buffer).ok()
+}
+
+fn start_player<T>(mut start: impl FnMut(Duration) -> Result<T>) -> Result<T> {
+    match start(FIRST_ATTEMPT) {
+        Err(e) if e.downcast_ref::<RecvTimeoutError>() == Some(&RecvTimeoutError::Timeout) => {
+            // The first Pipe has already dropped and reaped its process.
+            // No page has been visited yet. Never replay a player command.
+            #[cfg(test)]
+            eprintln!("Cold browser did not respond, retrying once: {e}");
+            start(STARTUP_TIMEOUT)
+        }
+        result => result,
+    }
+}
+
+fn reply(
+    output: &Receiver<Value>,
+    serial: u64,
+    deadline: Instant,
+    stopped: &AtomicBool,
+) -> Result<Value> {
+    loop {
+        ensure!(!stopped.load(Ordering::Relaxed), "browser stopped");
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(RecvTimeoutError::Timeout.into());
+        }
+        let value = match output.recv_timeout(left.min(STOP_CHECK)) {
+            Err(RecvTimeoutError::Timeout) => continue,
+            result => result?,
+        };
+        let id = value["id"].as_u64().context("missing reply id")?;
+        ensure!((1..=serial).contains(&id), "out-of-order reply");
+        // A slow command can finish after the caller has timed out. Its
+        // result is stale, but the next reply still belongs to this pipe.
+        if id == serial {
+            return Ok(value);
+        }
+    }
 }
 
 pub(crate) struct Pipe {
@@ -88,10 +141,29 @@ pub(crate) struct Pipe {
     input: SyncSender<Vec<u8>>,
     output: Receiver<Value>,
     serial: u64,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Pipe {
-    pub(crate) fn launch(mut command: Command) -> Result<Self> {
+    pub(crate) fn open(
+        mut command: impl FnMut() -> Command,
+        params: Value,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<(Self, Value)> {
+        start_player(|timeout| {
+            ensure!(!stopped.load(Ordering::Relaxed), "browser stopped");
+            let mut pipe = Self::launch(command(), stopped.clone())?;
+            let deadline = Instant::now() + timeout;
+            // Wait for the browser to answer before asking for a window.
+            // Both calls share a deadline and use only our own child's pipe.
+            pipe.request_until("Browser.getVersion", json!({}), None, deadline)?;
+            let target =
+                pipe.request_until("Target.createTarget", params.clone(), None, deadline)?;
+            Ok((pipe, target))
+        })
+    }
+
+    fn launch(mut command: Command, stopped: Arc<AtomicBool>) -> Result<Self> {
         let (reader, mut writer) = io::pipe()?;
         let (output, endpoint) = io::pipe()?;
         command.args(["--remote-debugging-pipe", "--no-startup-window"]);
@@ -103,6 +175,7 @@ impl Pipe {
             input: in_tx,
             output: out_rx,
             serial: 0,
+            stopped,
         };
         thread::Builder::new()
             .name("browser-write".into())
@@ -147,20 +220,19 @@ impl Pipe {
         params: Value,
         session: Option<&str>,
     ) -> Result<Value> {
+        self.request_until(method, params, session, Instant::now() + REPLY_TIMEOUT)
+    }
+
+    fn request_until(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        session: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Value> {
         self.send(method, params, session)?;
-        let timeout = if self.serial == 1 && method == "Target.createTarget" {
-            STARTUP_TIMEOUT
-        } else {
-            REPLY_TIMEOUT
-        };
-        let mut reply = self
-            .output
-            .recv_timeout(timeout)
+        let mut reply = reply(&self.output, self.serial, deadline, &self.stopped)
             .with_context(|| format!("no browser reply to {method}"))?;
-        ensure!(
-            reply["id"].as_u64() == Some(self.serial),
-            "out-of-order reply"
-        );
         if reply.get("error").is_some() {
             bail!("browser declined {method}");
         }
@@ -204,7 +276,67 @@ mod tests {
         assert_eq!(packet(&mut wire), None);
         let mut oversized = Cursor::new(vec![b'x'; MAX_PACKET * 3]);
         assert_eq!(packet(&mut oversized), None);
-        assert_eq!(oversized.position(), (MAX_PACKET + 1) as u64);
+        assert_eq!(oversized.position(), (MAX_PACKET * 3) as u64);
+    }
+
+    #[test]
+    fn an_oversized_event_never_consumes_the_next_reply() {
+        for size in [MAX_PACKET, MAX_PACKET + 1, MAX_PACKET * 3] {
+            let mut wire = vec![b'x'; size];
+            wire.extend_from_slice(b"\0{\"id\":2}\0");
+            assert_eq!(packet(&mut Cursor::new(wire)), Some(json!({"id":2})));
+        }
+    }
+
+    #[test]
+    fn only_a_startup_timeout_retries_and_only_once() {
+        let mut attempts = Vec::new();
+        let result = start_player(|timeout| {
+            attempts.push(timeout);
+            if attempts.len() == 1 {
+                return Err(RecvTimeoutError::Timeout).context("first window");
+            }
+            Ok(7)
+        });
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!(attempts, [FIRST_ATTEMPT, STARTUP_TIMEOUT]);
+        for (error, expected) in [
+            (RecvTimeoutError::Timeout, 2),
+            (RecvTimeoutError::Disconnected, 1),
+        ] {
+            let mut calls = 0;
+            let result: Result<()> = start_player(|_| {
+                calls += 1;
+                Err(error.into())
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, expected);
+        }
+    }
+
+    #[test]
+    fn late_reply_is_ignored_but_future_reply_is_rejected() {
+        let (sender, receiver) = sync_channel(3);
+        let stopped = AtomicBool::new(false);
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        for id in [1, 2, 4] {
+            sender.send(json!({"id":id})).unwrap();
+        }
+        assert_eq!(reply(&receiver, 2, deadline, &stopped).unwrap()["id"], 2);
+        assert!(reply(&receiver, 3, deadline, &stopped).is_err());
+    }
+
+    #[test]
+    fn cancelling_during_startup_does_not_open_another_browser() {
+        let (_sender, receiver) = sync_channel(1);
+        let stopped = AtomicBool::new(true);
+        let mut calls = 0;
+        let result = start_player(|timeout| {
+            calls += 1;
+            reply(&receiver, 1, Instant::now() + timeout, &stopped)
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
     }
 
     #[test]
@@ -236,27 +368,25 @@ mod tests {
         // A saved session may be the first application to launch the
         // browser after a reboot. Test cold startup before any warm-up.
         let cold = temp.path().join("cold");
-        check_player(command(&cold));
+        check_player(|| command(&cold));
         assert!(!cold.join("DevToolsActivePort").exists());
         // Exercise the same close-and-reopen handoff as "I'm signed in".
         // The disposable local site signals when the window is ready.
         let login = temp.path().join("sign in");
         close_login_window(command(&login));
         assert!(!login.join("DevToolsActivePort").exists());
-        check_player(command(&login));
+        check_player(|| command(&login));
         assert!(!login.join("DevToolsActivePort").exists());
     }
 
-    fn check_player(command: Command) {
+    fn check_player(command: impl FnMut() -> Command) {
         let start = Instant::now();
-        let mut browser = Pipe::launch(command).unwrap();
-        let result = browser
-            .request(
-                "Target.createTarget",
-                json!({"url":"about:blank","newWindow":true,"windowState":"minimized"}),
-                None,
-            )
-            .unwrap();
+        let (mut browser, result) = Pipe::open(
+            command,
+            json!({"url":"about:blank","newWindow":true,"windowState":"minimized"}),
+            Arc::default(),
+        )
+        .unwrap();
         eprintln!("Dedicated player startup took {:?}", start.elapsed());
         let target = result["targetId"].as_str().unwrap();
         let result = browser
