@@ -42,6 +42,7 @@ export global Panel {
     callback sleep-timer(int);
 
     in-out property <bool> linking;
+    in-out property <bool> signing-in;
     in-out property <bool> link-ready;
     in-out property <bool> browser-saved;
     in-out property <string> link-info;
@@ -309,15 +310,15 @@ export component AccountSheet inherits Rectangle {
         x: 24px; y: 62px; width: parent.width - 48px; height: 62px; wrap: word-wrap;
         text: Panel.link-info != "" ? Panel.link-info : Panel.browser-saved ?
             "Откройте сохранённую сессию Deezer в профиле Riff." :
-            "Войдите на сайте Deezer и выберите профиль Family, если он есть. Затем закройте окно входа.";
+            "Войдите на сайте Deezer. Если у вас Family, выберите свой профиль. Затем вернитесь в Riff.";
     }
     DialogAction {
         x: 24px; y: 134px; width: parent.width - 48px; height: 42px;
         text: root.choose ? (Panel.browser-saved ? "Продолжить в Deezer" : "Через Google в браузере") :
-            root.show-player ? "Открыть Deezer" : "К музыке";
+            Panel.signing-in ? "Я вошёл" : root.show-player ? "Открыть Deezer" : "К музыке";
         primary: true; thick: true; enabled: !Panel.loading; size: 14px;
         glyph: root.choose || root.show-player ? @image-url("assets/external.svg") : @image-url("assets/play.svg");
-        clicked => {Panel.action(root.choose || root.show-player ? "browser" : "close");}
+        clicked => {Panel.action(Panel.signing-in ? "confirm-login" : root.choose || root.show-player ? "browser" : "close");}
     }
     DialogAction {
         x: 24px; y: 184px; width: parent.width - 48px; height: 42px; size: 14px;

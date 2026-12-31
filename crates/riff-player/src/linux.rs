@@ -463,6 +463,7 @@ fn wire_loop(
                     s.borrow_mut().selection = None;
                     view.load_uri(riff_protocol::LOGIN);
                 }
+                Command::ConfirmLogin => (),
                 Command::Quality(rule) => {
                     s.borrow_mut().rule = rule;
                 }

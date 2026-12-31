@@ -280,6 +280,51 @@ test("current Deezer pages report the last public profile marker without USER", 
   assert.deepEqual(identity(run),[null,null]);
 });
 
+test("an explicit guest marker settles only after loading and outside the chooser", () => {
+  const {context,elements,run} = page();
+  context.dataLayer = [{deezer_user_id:"0"}];
+  context.document.readyState = "loading";
+  assert.deepEqual(identity(run),[null,null]);
+  context.document.readyState = "complete";
+  assert.deepEqual(identity(run),[false,null]);
+  elements.set(CHOOSER,{});
+  assert.deepEqual(identity(run),[null,null]);
+  elements.delete(CHOOSER);
+  elements.set(MENU,{});
+  assert.deepEqual(identity(run),[null,null]);
+  elements.clear();
+  context.dataLayer.push({deezer_user_id:"unknown"});
+  assert.deepEqual(identity(run),[null,null]);
+  context.dataLayer.push({deezer_user_id:75});
+  assert.deepEqual(identity(run),[true,75]);
+});
+
+test("a long-running page keeps its observed member without an unbounded scan", () => {
+  const {context,elements,run} = page();
+  const layer = context.dataLayer = [{deezer_user_id:75}];
+  assert.deepEqual(identity(run),[true,75]);
+  for (let batch=0; batch<20; batch++) {
+    layer.push(...Array(100).fill(null));
+    assert.deepEqual(identity(run),[true,75]);
+  }
+  layer.push({deezer_user_id:42});
+  assert.deepEqual(identity(run),[true,42]);
+  layer.push(...Array(128).fill(null));
+  assert.deepEqual(identity(run),[true,42]);
+  elements.set(CHOOSER,{});
+  assert.deepEqual(identity(run),[null,null]);
+  elements.delete(CHOOSER);
+  assert.deepEqual(identity(run),[null,null]);
+  layer.push({deezer_user_id:84});
+  assert.deepEqual(identity(run),[true,84]);
+  layer.push({deezer_user_id:0},...Array(128).fill(null));
+  assert.deepEqual(identity(run),[null,null]);
+  layer.push({deezer_user_id:47});
+  assert.deepEqual(identity(run),[true,47]);
+  context.dataLayer = [...layer,...Array(128).fill(null)];
+  assert.deepEqual(identity(run),[null,null]);
+});
+
 test("a fresh personal link overrides a stale page marker but a visitor has no profile", () => {
   const {context,elements,run} = page();
   const link = '.sidebar-user a[href*="/profile/"],[data-testid="user-menu"] a[href*="/profile/"],a[data-testid="profile-link"]';

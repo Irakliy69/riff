@@ -752,6 +752,18 @@ impl Controller {
                 }
             }
             "browser" => self.browser_login(),
+            "confirm-login" => {
+                if self.browser_engine()
+                    && self.login_pending
+                    && self.ui.panel().get_signing_in()
+                    && self.command(Command::ConfirmLogin)
+                {
+                    self.ui.panel().set_signing_in(false);
+                    self.ui.panel().set_link_info(
+                        "Закрываем окно входа. Если браузер ждёт подтверждения, закройте окно вручную.".into(),
+                    );
+                }
+            }
             "unlink" => {
                 let pending = self.login_pending;
                 self.unlink();
@@ -960,11 +972,13 @@ impl Controller {
     fn player_event(&mut self, event: Event) {
         match event {
             Event::SigningIn => {
+                self.ui.panel().set_signing_in(true);
                 self.ui.panel().set_link_info(
-                    "Войдите на сайте Deezer. После выбора профиля закройте окно браузера. Riff откроется сам.".into(),
+                    "Войдите на сайте Deezer и выберите профиль. Затем нажмите «Я вошёл» или закройте окно входа.".into(),
                 );
             }
             Event::CheckingAccount => {
+                self.ui.panel().set_signing_in(false);
                 self.ui
                     .panel()
                     .set_link_info("Проверяем вход в Deezer…".into());
@@ -1988,6 +2002,7 @@ impl Controller {
         self.ui.panel().set_loading(false);
         self.ui.panel().set_linked(false);
         self.ui.panel().set_link_ready(false);
+        self.ui.panel().set_signing_in(false);
         self.ui.panel().set_linking(true);
         self.ui.panel().set_link_info(
             if restore {
@@ -2024,6 +2039,9 @@ impl Controller {
             BrowserFailure::Busy => "Закройте предыдущее окно входа Deezer и повторите попытку.",
             BrowserFailure::SignedOut => {
                 "Deezer не подтвердил вход. Войдите и дождитесь появления своего профиля."
+            }
+            BrowserFailure::PageUnavailable => {
+                "Не удалось загрузить Deezer. Проверьте подключение и повторите попытку."
             }
             BrowserFailure::Unavailable => {
                 "Не удалось открыть плеер. Обновите Chrome или Edge либо войдите по почте."
@@ -2069,6 +2087,7 @@ impl Controller {
         self.ui.panel().set_linked(false);
         self.ui.panel().set_linking(false);
         self.ui.panel().set_link_ready(false);
+        self.ui.panel().set_signing_in(false);
         self.ui.panel().set_link_info("".into());
         self.ui.studio.set_account("Войти".into());
         self.ui.studio.set_connected(false);

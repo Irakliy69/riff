@@ -269,6 +269,43 @@ test("a missing or hidden button times out, then a late one is used", () => {
   assert.equal(result(t, "flac"), "matched");
 });
 
+test("first playback can build a missing audio bar while selection continues", () => {
+  for (const reason of ["absent","disabled","aria-disabled"]) {
+    const t = page();
+    if (reason === "absent") t.button.shown = false;
+    else t.button.attrs[reason] = "true";
+    assert.equal(result(t, "flac", 1200), "pending");
+    assert.equal(t.api.waitBeforePlay(), true);
+    t.run(300);
+    assert.equal(t.api.waitBeforePlay(), false);
+    assert.equal(t.api.status(), "pending");
+    t.button.shown = true;
+    delete t.button.attrs[reason];
+    assert.equal(t.api.waitBeforePlay(), true);
+    t.run(2000);
+    assert.equal(t.api.status(), "matched");
+    assert.equal(t.api.waitBeforePlay(), false);
+    assert.equal(t.picks, 1);
+  }
+});
+
+test("the disabled animation of a closed audio menu cannot block the next choice", () => {
+  for (const wrapper of [false,true]) {
+    const t = page();
+    assert.equal(result(t, "high"), "matched");
+    const old = el("div", {role:"menu", "data-testid":"audio_settings_menu"});
+    const stale = wrapper ? el("div",{role:"dialog",id:"pop"},old) : old;
+    t.body.append(stale);
+    const open = t.button.onclick;
+    t.button.onclick = () => {
+      if (stale.isConnected) stale.remove();
+      open();
+    };
+    assert.equal(result(t, "flac"), "matched");
+    assert.equal(t.picks, 2);
+  }
+});
+
 test("typing and other dialogs are not interrupted", () => {
   for (const node of [el("input", { type: "text" }), el("div", { role: "dialog" })]) {
     const t = page();

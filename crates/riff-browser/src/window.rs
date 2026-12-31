@@ -56,14 +56,24 @@ impl<'a> Window<'a> {
         };
         let source = profile.script(player_script(launch.quality, launch.theme));
         view.call("Page.enable", json!({}))?;
+        // Chrome may defer loading a new media element when the user
+        // minimizes the window in the OS. Keep just this music target
+        // active throughout its lifetime, including after a Family switch.
+        view.call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled":true}),
+        )?;
         // Install before the player creates its first media element. The
         // script immediately returns in subframes or outside the music site.
         view.call(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({"source":source}),
         )?;
-        view.visit(&profile.home())?;
         Ok(view)
+    }
+
+    pub(crate) fn open_home(&mut self) -> Result<()> {
+        self.visit(&self.profile.home())
     }
 
     fn call(&mut self, method: &'static str, params: Value) -> Result<Value> {
@@ -88,14 +98,6 @@ impl<'a> Window<'a> {
     }
 
     pub(crate) fn show(&mut self, visible: bool) -> Result<()> {
-        // Chrome defers loading a new media element in a minimized tab
-        // until its document becomes active. Keep just the music target
-        // active without raising the OS window over Riff. The independent
-        // sign-in process never receives these commands.
-        self.call(
-            "Emulation.setFocusEmulationEnabled",
-            json!({"enabled":!visible}),
-        )?;
         self.pipe.request(
             "Browser.setWindowBounds",
             json!({
@@ -124,13 +126,10 @@ impl<'a> Window<'a> {
             None,
         )?;
         let url = info["targetInfo"]["url"].as_str().unwrap_or("");
-        if url.is_empty() || url == "about:blank" {
-            return Ok(Page::Loading);
-        }
         Ok(if self.profile.is_player(url) {
             Page::Music
         } else {
-            Page::Outside
+            other_page(url)
         })
     }
 
@@ -194,5 +193,43 @@ impl<'a> Window<'a> {
 pub(crate) enum Page {
     Loading,
     Music,
+    Login,
     Outside,
+}
+
+fn other_page(url: &str) -> Page {
+    if riff_protocol::is_sign_in_page(url) {
+        Page::Login
+    } else if url.is_empty() || url == "about:blank" || riff_protocol::is_internal(url) {
+        // A Deezer redirect can temporarily pass through the account host.
+        Page::Loading
+    } else {
+        // Network errors and unrelated pages are not proof of logout.
+        Page::Outside
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_deezer_sign_in_page_can_signal_logout() {
+        assert_eq!(other_page(riff_protocol::LOGIN), Page::Login);
+        assert_eq!(
+            other_page("https://account.deezer.com/fr/login"),
+            Page::Login
+        );
+        for url in ["", "about:blank", "https://account.deezer.com/redirect"] {
+            assert_eq!(other_page(url), Page::Loading);
+        }
+        for url in [
+            "chrome-error://chromewebdata/",
+            "https://account.deezer.com.example.org/en/login/",
+            "https://accounts.google.com/",
+            "http://account.deezer.com/en/login/",
+        ] {
+            assert_eq!(other_page(url), Page::Outside);
+        }
+    }
 }

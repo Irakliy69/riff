@@ -65,6 +65,7 @@ impl Outbox {
             Command::Control(Control::Volume(_)) => Some(5),
             Command::Hibernate => Some(6),
             Command::Track(_) | Command::Login => Some(8),
+            Command::ConfirmLogin => Some(10),
             Command::Control(Control::Pause | Control::Play) => Some(7),
             _ => None,
         }

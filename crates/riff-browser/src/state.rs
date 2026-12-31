@@ -109,7 +109,7 @@ impl State {
             Command::Theme(theme) => self.settings.theme = theme,
             Command::Economy(on) => self.settings.economy = on,
             // A new sign-in always requires a clean handoff, outside this player.
-            Command::Track(_) | Command::Login => (),
+            Command::Track(_) | Command::Login | Command::ConfirmLogin => (),
         }
         Action::None
     }

@@ -88,13 +88,27 @@
   };
   // Current Deezer pages may omit USER. Inspect only the public numeric
   // profile marker, newest first. A guest marker supersedes any older ID.
+  let markerIndex = null;
   function profileMarker() {
+    const previous = markerIndex;
+    markerIndex = null;
     const layer = window.dataLayer;
     if (!Array.isArray(layer)) return;
     const end = layer.length;
     for (let i = end - 1; i >= Math.max(0, end - 128); --i) {
       const id = layer[i]?.deezer_user_id;
-      if (id !== undefined) return id;
+      if (id !== undefined) {
+        markerIndex = { layer, end, i };
+        return id;
+      }
+    }
+    // On a long session the marker can scroll out of the scan window.
+    // Re-check its public value only when we've seen all intervening
+    // events. Never assume a profile survives a reset or a missed batch.
+    if (previous?.layer === layer && end >= previous.end && end - previous.end <= 128) {
+      const id = layer[previous.i]?.deezer_user_id;
+      if (id !== undefined) markerIndex = { layer, end, i:previous.i };
+      return id;
     }
   }
   const profileNumber = value => typeof value === "number" ||
@@ -106,11 +120,13 @@
     // A Family account has no final ID until one of its profiles is chosen.
     const chooser = find('[data-testid="profile-selector"],.modal-profiles,[data-testid="choose-profile"]');
     if (visible(chooser)) {
+      markerIndex = null;
       family = null;
       return { signed_in: null, profile_id: null, choosing:true };
     }
     const login = find('a[href*="account.deezer.com/"][href*="/login"],[data-testid="login-button"]');
     if (visible(login) || visible(find('a[href$="/login"],a[href$="/login/"],a[href*="/login?"],[data-testid="signup-button"]'))) {
+      markerIndex = null;
       family = null;
       return { signed_in:false, profile_id:null };
     }
@@ -131,8 +147,11 @@
     }
     const profile_id = visitor ? null : family?.id || initial;
     if (profile_id) return { signed_in: true, profile_id };
-    const menu = !visitor && find('[data-testid="user-menu"],[data-testid="profile-button"],.sidebar-user .avatar');
-    return { signed_in: visible(menu) ? true : null, profile_id };
+    const menu = find('[data-testid="user-menu"],[data-testid="profile-button"],.sidebar-user .avatar');
+    if (visitor && (marker === 0 || marker === "0") && document.readyState === "complete" && !visible(menu)) {
+      return { signed_in:false, profile_id:null };
+    }
+    return { signed_in: !visitor && visible(menu) ? true : null, profile_id };
   }
   function songId(track) {
     return numeric(track?.SNG_ID) || idFromLink(find('.player-track a[href*="/track/"],.player-control-bar a[href*="/track/"]'), "track");
@@ -299,7 +318,7 @@
   }
 
   function selectSong(id) {
-    if (!numeric(id) || selected === id || selector.status() === "pending" || !account().signed_in) return;
+    if (!numeric(id) || selected === id || !account().signed_in || selector.waitBeforePlay()) return;
     if (currentId() === id && transport(player()) === "playing") { selected = id; owner = null; return; }
     const path = "/track/" + id;
     const anchor = find('main a[href$="' + path + '"],.datagrid a[href$="' + path + '"]');

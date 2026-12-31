@@ -173,6 +173,7 @@ function fixture(name, fragment, silence) {
           document.querySelector('input[value="standard"]').checked=true;
           break;
         case "state": await post("snapshot",window.__riff("snapshot")); break;
+        case "offline": location.assign("/unavailable"); break;
         case "expire":
           localStorage.removeItem("fixture");
           await post("expired",true);
@@ -274,6 +275,12 @@ try {
         [name,fragment,silence].map(s=>JSON.stringify(s)).join(",")+");</script>");
     };
     if(pathname==="/sign-in")return page("sign-in",'<title>Riff Test Sign In</title><button>Continue</button>');
+    if(pathname==="/unavailable") {
+      result.offline = true;
+      res.writeHead(503,{"Content-Type":"text/html"});
+      res.end("<title>Unavailable</title>");
+      return;
+    }
     if(pathname==="/en/")return page("home",'<title>Riff Test Family</title><button data-testid="profile-selector">Choose</button>');
     if(pathname==="/en/track/11")return page("first",song(11,silence));
     if(pathname==="/en/track/14")return page("last",song(14,silence));
@@ -294,6 +301,7 @@ try {
   const saved = async () => JSON.parse(await readFile(join(config,"settings.json"),"utf8"));
   const win=await launch();
   const width=Number(xdo("getwindowgeometry","--shell",win).match(/WIDTH=(\d+)/)[1]);
+  const height=Number(xdo("getwindowgeometry","--shell",win).match(/HEIGHT=(\d+)/)[1]);
   const click=(x,y)=>xdo("mousemove","--window",win,String(x),String(y),"click","1");
   xdo("key","ctrl+shift+m","space");
   await delay(400);
@@ -304,7 +312,9 @@ try {
   assert.deepEqual(await history(),[]);
   send("choose");
   await until("synthetic login",()=>result.approved);
-  xdo("key","ctrl+w");
+  console.log("Finishing login from Riff without closing the browser manually.");
+  xdo("windowactivate","--sync",win);
+  click(Math.round(width/2),Math.round(height/2)+30);
   await until("separate browser player",()=>result.ready?.name==="home");
   assert.equal(result.ready.bridge,"function");
   await delay(3000);
@@ -329,6 +339,16 @@ try {
   console.log("Selecting standard, high and lossless without resuming the paused stream.");
   xdo("key","space");
   await until("pause",()=>result.status.paused);
+  console.log("Restoring the Deezer window and minimizing it in the window manager.");
+  click(width-Math.round(Math.min(32,width*.025))-57,36);
+  await delay(400);
+  click(Math.round(width/2),Math.round(height/2)+54);
+  await until("restored browser",()=>active().includes("Test player"));
+  const musicWindow = xdo("getactivewindow");
+  xdo("windowminimize", musicWindow);
+  await until("Riff after minimizing",()=>active()==="Riff");
+  xdo("key","Escape");
+  await delay(300);
   click(width-Math.round(Math.min(32,width*.025))-145,36);
   await delay(450);
   for(const [x,expected,kind] of [[607,"standard","standard"],[796,"high","high"],[987,"flac","lossless"]]) {
@@ -379,6 +399,14 @@ try {
   await until("saved quality on changed profile",()=>result.status.current==="lossless" && !result.status.open);
   send("state");
   await until("changed profile",()=>result.snapshot?.profile_id===57);
+  console.log("Losing the music page must not invalidate a saved login.");
+  assert.ok(xdo("getwindowname", musicWindow).includes("Test player"));
+  send("offline");
+  await until("unavailable page",()=>result.offline);
+  await until("closed player after navigation error",()=>{
+    try { xdo("getwindowname",musicWindow); return false; } catch { return true; }
+  });
+  assert.equal((await saved()).browser_session,true);
   console.log("Restarting Riff with the same profile. No sign-in page should appear.");
   await stop();
   result.status=null;

@@ -75,9 +75,18 @@ function createRiffQualitySelector() {
     return { option, checked: !!option?.input.checked && !option.locked && (!marked || option.label.hasAttribute("data-checked")) };
   }
 
-  const canOpen = button => !!button && !owned && !button.disabled &&
-    button.getAttribute("aria-disabled") !== "true" && button.getAttribute("aria-expanded") !== "true" &&
-    !document.activeElement?.matches(EDITABLE) && !shown(OVERLAY).length;
+  const enabled = button => !!button && !button.disabled && button.getAttribute("aria-disabled") !== "true";
+  function blockingOverlay(node, button) {
+    // The closed audio popover can linger until its exit animation ends,
+    // especially in a minimized tab. Respect all other dialogs and menus.
+    if (button.getAttribute("aria-expanded") !== "false") return true;
+    const audio = '[data-testid="audio_settings_menu"]';
+    const target = button.getAttribute("aria-controls");
+    if (node.closest(audio)) return false;
+    return !(target && node.getAttribute("id") === target && node.querySelector(audio));
+  }
+  const canOpen = button => enabled(button) && !owned && button.getAttribute("aria-expanded") !== "true" &&
+    !document.activeElement?.matches(EDITABLE) && !shown(OVERLAY).some(node => blockingOverlay(node, button));
 
   function close(tries) {
     if (!owned) return;
@@ -105,7 +114,8 @@ function createRiffQualitySelector() {
   function start() {
     clearTimeout(timer);
     state = "pending";
-    run = { ticks: TICKS, until: Date.now() + (document.hidden ? 9600 : 5600), opens: 0, chosen: false, stable: 0, absent: 0 };
+    const started = Date.now();
+    run = { ticks: TICKS, started, until: started + (document.hidden ? 9600 : 5600), opens: 0, chosen: false, stable: 0, absent: 0 };
     timer = setTimeout(tick, TICK);
   }
 
@@ -193,6 +203,16 @@ function createRiffQualitySelector() {
       } else if (session.retry && canOpen(button)) start(); // Nothing was clicked before.
     },
     status: () => session?.away ? "idle" : state,
+    waitBeforePlay() {
+      if (!run) return false;
+      // Some layouts do not create the audio menu until the first track
+      // starts. Let that track hydrate the bar while the selector keeps
+      // trying. An active selection must still settle before playback.
+      if (run.opens || run.chosen || owned) return true;
+      if (TICKS - run.ticks < 10 && Date.now() - run.started < 1500) return true;
+      const { button, menu } = panel();
+      return !!menu || enabled(button);
+    },
     disconnect() {
       session = null;
       if (run || owned) finish("idle", 0);

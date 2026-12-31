@@ -4,6 +4,7 @@
 //! after that browser exits may a second, player-only process start with the
 //! same dedicated profile. Riff never receives a password or a login URL.
 mod discovery;
+mod login;
 mod pipe;
 mod profile;
 mod state;
@@ -32,6 +33,7 @@ fn sign_in(
         .spawn()
         .map_err(|_| BrowserFailure::Unavailable)?;
     let start = Instant::now();
+    let mut closing = false;
     emit(Event::SigningIn);
     loop {
         if let Some(status) = child.try_wait().map_err(|_| BrowserFailure::Unavailable)? {
@@ -41,15 +43,24 @@ fn sign_in(
             return Ok(true);
         }
         let stop = match commands.recv_timeout(Duration::from_millis(180)) {
+            Ok(Command::ConfirmLogin) => {
+                if !closing {
+                    // This is a request to close the dedicated login window.
+                    // Only the player can subsequently confirm the account.
+                    login::close(&child);
+                    closing = true;
+                }
+                false
+            }
             Ok(command) => state.command(command, Instant::now()) == Action::Finish,
             Err(RecvTimeoutError::Disconnected) => true,
             Err(RecvTimeoutError::Timeout) => false,
         };
         if stop || start.elapsed() > LOGIN_TIMEOUT {
-            // Only our dedicated browser process. The user's default browser
-            // and its other tabs never belong to this helper.
-            let _ = child.kill();
-            let _ = child.wait();
+            if !closing {
+                login::close(&child);
+            }
+            login::finish(&mut child);
             return if stop {
                 Ok(false)
             } else {
@@ -72,6 +83,9 @@ pub fn run(
     emit(Event::CheckingAccount);
     let mut window =
         Window::new(&profile, &state.settings).map_err(|_| BrowserFailure::Unavailable)?;
+    window
+        .open_home()
+        .map_err(|_| BrowserFailure::PageUnavailable)?;
     emit(Event::Ready);
     let mut service = Service::new();
     loop {
@@ -141,14 +155,23 @@ impl Service {
         }
         self.next = now + Duration::from_millis(420);
         let id = state.requested(now);
-        match window.page().map_err(|_| BrowserFailure::Unavailable)? {
+        let mut info = match window.page().map_err(|_| BrowserFailure::Unavailable)? {
             Page::Loading => return Ok(()),
-            Page::Outside => return Err(BrowserFailure::SignedOut),
-            Page::Music => (),
-        }
-        let Ok(Some(mut info)) = window.sample(&state.settings, state.account.profile(), id) else {
-            // The execution context can disappear during a page replacement.
-            return Ok(());
+            Page::Outside => return Err(BrowserFailure::PageUnavailable),
+            // Debounce redirects as well as a guest marker on a music page.
+            // Never evaluate player code on an account page.
+            Page::Login => Playback {
+                signed_in: Some(false),
+                ..Default::default()
+            },
+            Page::Music => {
+                let Ok(Some(info)) = window.sample(&state.settings, state.account.profile(), id)
+                else {
+                    // The execution context can disappear during a page replacement.
+                    return Ok(());
+                };
+                info
+            }
         };
         let account = state.account.observe(&mut info, now);
         if info.choosing {
@@ -184,7 +207,7 @@ impl Service {
         if let Some(song) = state.open() {
             window
                 .open_song(&state.settings, song)
-                .map_err(|_| BrowserFailure::Unavailable)?;
+                .map_err(|_| BrowserFailure::PageUnavailable)?;
             return Ok(());
         }
         self.next = now + self.interval(&info, id.is_some(), state.settings.audio.current);

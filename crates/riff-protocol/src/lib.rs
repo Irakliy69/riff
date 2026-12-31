@@ -350,6 +350,7 @@ pub enum Command {
     Theme(Theme),
     Track(u64),
     Login,
+    ConfirmLogin,
     Control(Control),
 }
 
@@ -386,6 +387,7 @@ pub enum BrowserFailure {
     Missing,
     Busy,
     SignedOut,
+    PageUnavailable,
     Unavailable,
     TimedOut,
 }

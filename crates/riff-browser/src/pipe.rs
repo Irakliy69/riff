@@ -185,6 +185,7 @@ impl Drop for Pipe {
 mod tests {
     use super::*;
     use std::io::Cursor;
+    use std::net::TcpListener;
     use std::process::Stdio;
 
     #[test]
@@ -203,19 +204,26 @@ mod tests {
     fn playback_uses_only_the_fresh_window() {
         let temp = tempfile::tempdir().unwrap();
         let executable = std::env::var_os("CHROMIUM").unwrap();
-        let mut command = Command::new(executable);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .arg(format!("--user-data-dir={}", temp.path().display()))
-            .args([
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-background-networking",
-                "--disable-background-mode",
-            ]);
-        let mut browser = Pipe::launch(command).unwrap();
+        let command = || {
+            let mut command = Command::new(&executable);
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .arg(format!("--user-data-dir={}", temp.path().display()))
+                .args([
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-background-networking",
+                    "--disable-background-mode",
+                ]);
+            command
+        };
+        // Exercise the same close-and-reopen handoff as "I'm signed in".
+        // The disposable local site signals when the window is ready.
+        close_login_window(command());
+        assert!(!temp.path().join("DevToolsActivePort").exists());
+        let mut browser = Pipe::launch(command()).unwrap();
         let result = browser
             .request(
                 "Target.createTarget",
@@ -249,5 +257,38 @@ mod tests {
             .unwrap();
         assert!(info["windowId"].is_number());
         assert!(!temp.path().join("DevToolsActivePort").exists());
+    }
+
+    fn close_login_window(mut command: Command) {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let mut child = command.arg("--new-window").arg(url).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut requested = false;
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(
+                    requested && status.success(),
+                    "login window exited {status}"
+                );
+                break;
+            }
+            if Instant::now() > deadline {
+                crate::login::finish(&mut child);
+                panic!("timed out waiting for login window, close requested = {requested}");
+            }
+            if !requested && let Ok((mut stream, _)) = server.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                if matches!(stream.read(&mut [0u8; 1024]), Ok(1..)) {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+                    );
+                    crate::login::close(&child);
+                    requested = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
     }
 }

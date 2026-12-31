@@ -241,6 +241,7 @@ pub(super) fn run(launch: Launch) -> Result<()> {
                         state.selection = None;
                         let _ = web.load_url(riff_protocol::LOGIN);
                     }
+                    Command::ConfirmLogin => (),
                     Command::Economy(on) => state.save = on,
                     Command::Quality(rule) => state.rule = rule,
                     Command::Audio(options) => state.audio = options,
