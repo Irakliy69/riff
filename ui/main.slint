@@ -6,6 +6,7 @@ export global Panel {
     in-out property <bool> running;
     in-out property <bool> returning;
     in-out property <bool> loading;
+    in-out property <bool> connected;
     in-out property <bool> tray;
     in-out property <bool> to-tray;
     in-out property <bool> start-hidden;
@@ -31,13 +32,11 @@ export global Panel {
     in-out property <string> response;
     in-out property <string> update-status;
     callback action(string);
+    callback authenticate(string);
     callback sleep-timer(int);
 
     in-out property <bool> linking;
-    in-out property <bool> link-ready;
-    in-out property <string> link-path;
     in-out property <string> link-info;
-    in-out property <bool> linked;
 }
 
 export component Preferences inherits Rectangle {
@@ -179,67 +178,101 @@ export component Preferences inherits Rectangle {
 }
 
 export component AccountSheet inherits Rectangle {
-    private property <bool> setup: Panel.linking && !Panel.link-ready;
-    private property <bool> copied: false;
     width: 790px; height: 465px;
     background: Colors.black;
     clip: true;
     border-radius: 20px;
+    forward-focus: sheet-keys;
+    function paste-auth() {
+        clipboard.text = "";
+        clipboard.paste();
+        Panel.authenticate(clipboard.text);
+        clipboard.text = "";
+    }
     TouchArea {}
-    path := TextInput {
-        visible: false; read-only: true; text: Panel.link-path; accessible-role: none;
+    sheet-keys := FocusScope {
+        width: 0px; height: 0px;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "v" || ev.text == "V") {
+                root.paste-auth();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    clipboard := TextInput {
+        visible: false; read-only: false; single-line: false; accessible-role: none;
     }
     Image {
         width: parent.width; height: parent.height;
         source: Colors.covers ? @image-url("assets/covers.png") : @image-url("assets/graphite.png");
         image-fit: cover; accessible-role: none;
     }
-    Rectangle { background: @linear-gradient(90deg, Colors.scrim 0%, Colors.scrim 37%, Colors.transparent 69%); }
+    Rectangle { background: @linear-gradient(90deg, Colors.scrim 0%, Colors.scrim 40%, Colors.transparent 72%); }
     Wordmark { x: 37px; y: 30px; }
     Action {
         x: parent.width - 67px; y: 22px; width: 44px; round: true; glass: true;
         label: "Закрыть"; glyph: @image-url("assets/close.svg"); clicked => {Panel.action("close");}
     }
     Heading {
-        x: 37px; y: 99px; width: 390px; height: 54px;
-        text: Panel.linked ? "Deezer подключён" : root.setup ? "Подключите Riff Link" : Panel.linking ? "Вход в браузере" : "Вход в Deezer";
-        font-size: 34px; font-weight: 720; letter-spacing: -0.8px;
+        x: 37px; y: 92px; width: 390px; height: 52px;
+        text: Panel.connected ? "Deezer подключён" :
+            Panel.loading ? "Подключаем…" :
+            Panel.linking ? "Вход в браузере" : "Вход в Deezer";
+        font-size: 33px; font-weight: 720; letter-spacing: -0.8px;
     }
     Caption {
-        x: 39px; y: 154px; width: 314px; height: 66px; wrap: word-wrap;
-        text: Panel.linking || Panel.linked ? Panel.link-info : "На странице Deezer нажмите значок Google под формой входа. Для Family выберите свой профиль.";
-        font-size: 15px;
+        x: 39px; y: 146px; width: 320px; height: 74px; wrap: word-wrap;
+        text: Panel.connected ? "Сессия сохранена в Riff. В окне Deezer можно включить качество High Fidelity или сменить профиль Family." :
+            Panel.link-info != "" ? Panel.link-info :
+            "Откроется ваш обычный браузер — войдите через Google, Apple или почту без установки расширений.";
+        font-size: 14px;
     }
     Action {
-        x: 39px; y: 240px; width: 307px; height: 48px;
-        text: Panel.linked ? "К музыке" : root.setup ? "Показать папку Riff Link" :
-            Panel.linking ? "Показать вкладку Deezer" : "Через Google в браузере";
+        x: 39px; y: 232px; width: 312px; height: 48px;
+        text: Panel.connected ? "Открыть окно Deezer" :
+            Panel.linking ? (Panel.loading ? "Проверяем сессию…" : "Вставить ссылку или ARL") :
+            "Войти через браузер";
         primary: true; thick: true; enabled: !Panel.loading && !Panel.probing;
-        glyph: Panel.linked ? @image-url("assets/play.svg") : root.setup ? @image-url("assets/folder.svg") : @image-url("assets/external.svg");
-        clicked => {Panel.action(Panel.linked ? "close" : root.setup ? "link-folder" : "browser");}
-    }
-    Action {
-        x: 39px; y: 301px; width: 307px; height: 48px; glass: true;
-        text: root.setup ? (root.copied ? "Путь скопирован" : "Скопировать путь к папке") :
-            Panel.linked ? "Показать вкладку Deezer" : Panel.linking ? "Отменить вход" :
-            Panel.loading ? "Открываем Deezer…" : Panel.returning ? "Открыть сессию Deezer" : "Почта и пароль Deezer";
-        glyph: root.setup ? @image-url("assets/copy.svg") : Panel.linked ? @image-url("assets/external.svg") :
-            Panel.linking ? @image-url("assets/logout.svg") : @image-url("assets/mail.svg");
-        enabled: !Panel.loading && !Panel.probing;
+        glyph: Panel.connected ? @image-url("assets/headphones.svg") :
+            Panel.linking ? @image-url("assets/copy.svg") : @image-url("assets/external.svg");
         clicked => {
-            if root.setup { path.select-all(); path.copy(); root.copied = true; }
-            else {Panel.action(Panel.linked ? "browser" : Panel.linking ? "unlink" : "login");}
+            if Panel.connected { Panel.action("open-web"); }
+            else if Panel.linking { root.paste-auth(); }
+            else { Panel.action("browser"); }
         }
     }
-    if root.setup || Panel.linked : Action {
-        x: 39px; y: 363px; width: 307px; height: 44px; quiet: true;
-        text: Panel.linked ? "Отключить Riff Link" : "Отменить вход"; glyph: @image-url("assets/logout.svg"); size: 14px;
-        clicked => {Panel.action("unlink");}
+    Action {
+        x: 39px; y: 292px; width: 312px; height: 48px; glass: true;
+        text: Panel.connected ? "Сменить аккаунт в браузере" :
+            Panel.linking ? "Открыть браузер ещё раз" :
+            "Вставить ссылку или ARL";
+        glyph: Panel.connected ? @image-url("assets/reload.svg") :
+            Panel.linking ? @image-url("assets/external.svg") : @image-url("assets/copy.svg");
+        enabled: !Panel.loading && !Panel.probing;
+        clicked => {
+            if Panel.connected || Panel.linking { Panel.action("browser"); }
+            else { root.paste-auth(); }
+        }
     }
-    if !root.setup && !Panel.linked : Caption {
-        x: 39px; y: 361px; width: 308px; height: 61px; font-size: 13px; wrap: word-wrap;
-        text: Panel.linking ? "Riff вернётся на передний план после входа. Можно нажать значок Riff Link в браузере." :
-            "В Chrome или Edge понадобится расширение Riff Link. Для музыки оставьте вкладку Deezer открытой.";
+    Action {
+        x: 39px; y: 350px; width: 312px; height: 42px; quiet: true; size: 14px;
+        text: Panel.connected ? "Выйти из аккаунта" :
+            Panel.linking ? "Отменить вход" :
+            Panel.returning ? "Восстановить сессию Deezer" : "Открыть окно веб-плеера";
+        glyph: Panel.connected ? @image-url("assets/logout.svg") :
+            Panel.linking ? @image-url("assets/close.svg") : @image-url("assets/mail.svg");
+        enabled: !Panel.loading && !Panel.probing;
+        clicked => {
+            Panel.action(Panel.connected ? "logout" : Panel.linking ? "cancel-login" : "login");
+        }
+    }
+    Caption {
+        x: 39px; y: 398px; width: 316px; height: 48px; font-size: 12.5px; wrap: word-wrap;
+        text: Panel.connected ? "Музыка воспроизводится напрямую в Riff." :
+            Panel.linking ? "Если браузер не переключил вас в Riff, скопируйте адрес кнопки «Открыть приложение» и нажмите «Вставить» (Ctrl+V)." :
+            "После входа вкладку браузера можно закрыть — сессия сохранится в Riff.";
     }
 }
 

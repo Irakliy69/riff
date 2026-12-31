@@ -37,7 +37,6 @@ open.workspace = true
 riff-protocol.workspace = true
 player-memory = { path = "crates/player-memory" }
 player-releases = { path = "crates/player-releases" }
-riff-link = { path = "crates/riff-link" }
 riff-catalog = { path = "crates/riff-catalog" }
 riff-library = { path = "crates/riff-library" }
 rodio = { version = "0.23", default-features = false, features = ["playback", "flac"] }
@@ -62,6 +61,8 @@ notify-rust = "=4.16.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-usernotifications = "0.3.1"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSObject", "NSString"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

@@ -38,14 +38,6 @@ fn helper() -> Result<Process> {
     Ok(process)
 }
 
-pub trait PlayerEngine {
-    fn send(&self, command: Command) -> bool;
-    fn generation(&self) -> u64;
-    fn browser(&self) -> bool {
-        false
-    }
-}
-
 pub struct Session {
     child: Child,
     wake: Option<SyncSender<()>>,
@@ -70,7 +62,9 @@ impl Outbox {
             Command::Control(Control::Seek(_)) => Some(4),
             Command::Control(Control::Volume(_)) => Some(5),
             Command::Hibernate => Some(6),
-            Command::Track(_) | Command::Login => Some(8),
+            Command::Track(_) | Command::Login | Command::Authenticate(_) | Command::Logout => {
+                Some(8)
+            }
             Command::Control(Control::Pause | Control::Play) => Some(7),
             _ => None,
         }
@@ -140,15 +134,15 @@ impl Session {
     }
 }
 
-impl PlayerEngine for Session {
-    fn send(&self, command: Command) -> bool {
+impl Session {
+    pub fn send(&self, command: Command) -> bool {
         let Some(wake) = &self.wake else { return false };
         if !self.commands.lock().unwrap().push(command) {
             return false;
         }
         matches!(wake.try_send(()), Ok(()) | Err(TrySendError::Full(_)))
     }
-    fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.id
     }
 }

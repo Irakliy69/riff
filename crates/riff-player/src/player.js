@@ -76,11 +76,13 @@
     // Only the numeric profile ID is relevant. Never inspect a login input,
     // credentials, the cookie jar, storage, requests or private endpoints.
     const own = find('.sidebar-user a[href*="/profile/"],[data-testid="user-menu"] a[href*="/profile/"],a[data-testid="profile-link"]');
-    const profile_id = numeric(safe(() => window.USER?.USER_ID)) || idFromLink(own, "profile");
-    const mustChoose = find('[data-testid="profile-selector"],.modal-profiles,[data-testid="choose-profile"]');
+    const rawUser = safe(() => window.USER?.USER_ID);
+    const profile_id = numeric(rawUser) || idFromLink(own, "profile");
+    const mustChoose = !!find('[data-testid="profile-selector"],.modal-profiles,[data-testid="choose-profile"]');
     const authenticated = !mustChoose && (profile_id || find('[data-testid="user-menu"],[data-testid="profile-button"],.sidebar-user .avatar'));
-    const login = find('a[href*="account.deezer.com/"][href*="/login"],[data-testid="login-button"]');
-    return { signed_in: authenticated ? true : login ? false : null, profile_id };
+    const guest = rawUser === 0 || rawUser === "0";
+    const login = guest || find('a[href*="account.deezer.com/"][href*="/login"],a[href$="/login"],a[href*="/login?"],[data-testid="login-button"],[data-testid="signup-button"]');
+    return { signed_in: authenticated ? true : login && !mustChoose ? false : null, profile_id, choose_profile: mustChoose };
   }
   function songId(track) {
     return numeric(track?.SNG_ID) || idFromLink(find('.player-track a[href*="/track/"],.player-control-bar a[href*="/track/"]'), "track");

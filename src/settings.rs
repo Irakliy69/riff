@@ -54,14 +54,15 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn open() -> Result<Option<Self>> {
+    pub fn open(incoming_auth: Option<&str>) -> Result<Option<Self>> {
         let dir = dirs::config_dir()
             .context("missing configuration directory")?
             .join("riff");
-        Self::acquire(dir)
+        Self::acquire(dir, incoming_auth)
     }
 
-    fn acquire(dir: PathBuf) -> Result<Option<Self>> {
+    fn acquire(dir: PathBuf, incoming_auth: Option<&str>) -> Result<Option<Self>> {
+        let clean_auth = incoming_auth.and_then(riff_protocol::parse_arl);
         fs::create_dir_all(&dir)?;
         #[cfg(unix)]
         {
@@ -75,8 +76,15 @@ impl Profile {
             .truncate(false)
             .open(dir.join("instance.lock"))?;
         match lock.try_lock() {
-            Ok(()) => Ok(Some(Self { dir, _lock: lock })),
+            Ok(()) => {
+                let _ = fs::remove_file(dir.join("incoming-auth"));
+                Ok(Some(Self { dir, _lock: lock }))
+            }
             Err(TryLockError::WouldBlock) => {
+                if let Some(arl) = clean_auth {
+                    let payload = format!("deezer://autolog/{arl}");
+                    let _ = atomic_write(&dir.join("incoming-auth"), payload.as_bytes());
+                }
                 // A fixed empty directory is a coalesced wake-up, never a command
                 // containing an arbitrary path or URL from a second process.
                 if let Err(e) = fs::create_dir(dir.join("activate"))
@@ -92,6 +100,15 @@ impl Profile {
 
     pub fn take_wakeup(&self) -> bool {
         fs::remove_dir(self.dir.join("activate")).is_ok()
+    }
+
+    pub fn take_auth(&self) -> Option<String> {
+        let path = self.dir.join("incoming-auth");
+        let file = File::open(&path).ok()?;
+        let _ = fs::remove_file(&path);
+        let mut raw = String::new();
+        file.take(1024).read_to_string(&mut raw).ok()?;
+        riff_protocol::parse_arl(&raw)
     }
 
     fn path(&self) -> PathBuf {
@@ -132,21 +149,33 @@ mod tests {
     #[test]
     fn one_instance_only_and_wakes_coalesce() {
         let dir = tempfile::tempdir().unwrap();
-        let acquire = || Profile::acquire(dir.path().into()).unwrap();
-        let first = acquire().unwrap();
+        let acquire = |auth: Option<&str>| Profile::acquire(dir.path().into(), auth).unwrap();
+        let first = acquire(None).unwrap();
         for _ in 0..10 {
-            assert!(acquire().is_none());
+            assert!(acquire(None).is_none());
         }
         assert!(first.take_wakeup());
         assert!(!first.take_wakeup());
+        assert_eq!(first.take_auth(), None);
+
+        assert!(acquire(Some("file:///etc/passwd")).is_none());
+        assert!(first.take_wakeup());
+        assert_eq!(first.take_auth(), None);
+
+        let token = "0123456789abcdef0123456789abcdef";
+        assert!(acquire(Some(&format!("deezer://autolog/{token}"))).is_none());
+        assert!(first.take_wakeup());
+        assert_eq!(first.take_auth().as_deref(), Some(token));
+        assert_eq!(first.take_auth(), None);
+
         drop(first);
-        assert!(acquire().is_some());
+        assert!(acquire(None).is_some());
     }
 
     #[test]
     fn read_new_and_old_settings_without_tokens_or_history() {
         let dir = tempfile::tempdir().unwrap();
-        let p = Profile::acquire(dir.path().into()).unwrap().unwrap();
+        let p = Profile::acquire(dir.path().into(), None).unwrap().unwrap();
         let mut s = p.load().unwrap();
         assert_eq!(s.quality, QualityRule::Strict);
         s.start_hidden = true;

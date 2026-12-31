@@ -1,177 +1,205 @@
-//! Riff Link only connects a browser tab with the native player.
-//! Login stays on Deezer. This module never accepts auth tokens or cookies.
-use crate::{Message, Sender, engine::PlayerEngine, settings::atomic_write};
-use anyhow::{Context, Result};
-use riff_link::{Assets, Incoming, Server};
-use riff_protocol::{Command, Event, Playback, QualityRule, Theme};
-use serde::Deserialize;
-use std::path::PathBuf;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{SyncSender, sync_channel},
-};
+//! System-browser authentication via Deezer's official desktop callback (`deezer://autolog/…`).
+//! No browser extension is ever required, and the browser tab can be closed right after login.
+use anyhow::Result;
 
-const EXTENSION: &str = "bpaebpngddpfjelfoaongfojhoeiofbm";
-const PAGE: Assets = Assets {
-    html: include_str!("../browser/connect.html"),
-    css: include_str!("../browser/connect.css"),
-    js: include_str!("../browser/connect.js"),
-};
-
-pub fn extension_path() -> Result<PathBuf> {
-    Ok(dirs::data_local_dir()
-        .context("missing local data folder")?
-        .join("riff/Riff Link"))
+#[cfg(target_os = "linux")]
+fn escape_desktop_exec(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 8);
+    for ch in path.chars() {
+        if matches!(ch, '"' | '`' | '$' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
-/// Only write the extension package. The browser always controls installation.
-pub fn export() -> Result<PathBuf> {
-    let dir = extension_path()?;
-    std::fs::create_dir_all(&dir)?;
-    anyhow::ensure!(
-        !dir.symlink_metadata()?.file_type().is_symlink(),
-        "unexpected extension folder symlink"
+#[cfg(target_os = "linux")]
+pub fn register_url_handler() {
+    use crate::settings::atomic_write;
+    use std::process::{Command, Stdio};
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe_str) = exe
+        .to_str()
+        .filter(|s| exe.is_absolute() && exe.is_file() && !s.chars().any(char::is_control))
+    else {
+        return;
+    };
+    let Some(apps_dir) = dirs::data_local_dir().map(|d| d.join("applications")) else {
+        return;
+    };
+    if std::fs::create_dir_all(&apps_dir).is_err() {
+        return;
+    }
+    let desktop_name = "riff-deezer-handler.desktop";
+    let desktop_path = apps_dir.join(desktop_name);
+    let content = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Riff\n\
+         NoDisplay=true\n\
+         Terminal=false\n\
+         StartupWMClass=riff\n\
+         Exec=\"{}\" %u\n\
+         MimeType=x-scheme-handler/deezer;\n",
+        escape_desktop_exec(exe_str)
     );
-    let script = riff_protocol::player_script(QualityRule::Strict, Theme::Graphite);
-    let files: [(&str, &[u8]); 8] = [
-        ("service.js", include_bytes!("../browser/service.js")),
-        ("player.js", script.as_bytes()),
-        ("ready.js", include_bytes!("../browser/ready.js")),
-        ("pair.html", include_bytes!("../browser/pair.html")),
-        ("pair.js", include_bytes!("../browser/pair.js")),
-        ("connect.css", include_bytes!("../browser/connect.css")),
-        ("icon.png", include_bytes!("../ui/assets/tray.png")),
-        ("manifest.json", include_bytes!("../browser/manifest.json")),
+    let unchanged = std::fs::read(&desktop_path)
+        .ok()
+        .is_some_and(|existing| existing == content.as_bytes());
+    if !unchanged && atomic_write(&desktop_path, content.as_bytes()).is_err() {
+        return;
+    }
+    let _ = Command::new("xdg-mime")
+        .args(["default", desktop_name, "x-scheme-handler/deezer"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(windows)]
+pub fn register_url_handler() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe_str) = exe.to_str().filter(|s| {
+        exe.is_absolute() && exe.is_file() && !s.contains('"') && !s.chars().any(char::is_control)
+    }) else {
+        return;
+    };
+    let command_value = format!("\"{exe_str}\" \"%1\"");
+    let entries: [&[&str]; 3] = [
+        &[
+            "add",
+            r"HKCU\Software\Classes\deezer",
+            "/ve",
+            "/d",
+            "URL:Deezer Protocol",
+            "/f",
+        ],
+        &[
+            "add",
+            r"HKCU\Software\Classes\deezer",
+            "/v",
+            "URL Protocol",
+            "/d",
+            "",
+            "/f",
+        ],
+        &[
+            "add",
+            r"HKCU\Software\Classes\deezer\shell\open\command",
+            "/ve",
+            "/d",
+            &command_value,
+            "/f",
+        ],
     ];
-    for (name, data) in files {
-        let path = dir.join(name);
-        if path
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() == data.len() as u64)
-            && std::fs::read(&path).ok().as_deref() == Some(data)
-        {
-            continue;
-        }
-        atomic_write(&path, data)?;
+    for args in entries {
+        let _ = Command::new("reg")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
     }
-    Ok(dir)
 }
 
-#[derive(Deserialize)]
-enum FromExtension {
-    Heartbeat,
-    Focus,
-    Snapshot(Playback),
-}
+#[cfg(target_os = "macos")]
+pub fn register_url_handler() {}
 
-pub struct Browser {
-    id: u64,
-    write: SyncSender<String>,
-    stop: Arc<AtomicBool>,
-    connected: Arc<AtomicBool>,
-}
+#[cfg(target_os = "macos")]
+pub fn install_apple_url_handler(tx: crate::Sender) {
+    use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
+    use objc2_foundation::{
+        MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSObjectProtocol,
+        NSString,
+    };
 
-impl Browser {
-    pub fn start(id: u64, tx: Sender) -> Result<Self> {
-        export()?;
-        let server = Server::bind(EXTENSION)?;
-        let url = server.url();
-        let stop = Arc::new(AtomicBool::new(false));
-        let shutdown = stop.clone();
-        let connected = Arc::new(AtomicBool::new(false));
-        let online = connected.clone();
-        let (write, rx) = sync_channel(16);
-        std::thread::Builder::new()
-            .name("riff-link".into())
-            .spawn(move || {
-                let _ = server.run(PAGE, rx, shutdown, |incoming| {
-                    let event = match incoming {
-                        Incoming::Connected => {
-                            online.store(true, Ordering::Release);
-                            Message::LinkReady(id)
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "RiffAppleUrlHandler"]
+        #[ivars = crate::Sender]
+        struct UrlHandler;
+
+        unsafe impl NSObjectProtocol for UrlHandler {}
+
+        impl UrlHandler {
+            #[unsafe(method(handleGetURLEvent:withReplyEvent:))]
+            fn handle_url(
+                &self,
+                event: &NSAppleEventDescriptor,
+                _reply: &NSAppleEventDescriptor,
+            ) {
+                const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+                unsafe {
+                    let param: Option<Retained<NSAppleEventDescriptor>> =
+                        msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT];
+                    if let Some(desc) = param {
+                        let value: Option<Retained<NSString>> = msg_send![&desc, stringValue];
+                        if let Some(raw) = value {
+                            let _ = self.ivars().try_send(crate::Message::Auth(raw.to_string()));
                         }
-                        Incoming::Text(data) => {
-                            match serde_json::from_str::<FromExtension>(&data) {
-                                Ok(FromExtension::Heartbeat) => return true,
-                                Ok(FromExtension::Focus) => Message::LinkFocus(id),
-                                Ok(FromExtension::Snapshot(info)) => {
-                                    Message::Player(id, Event::Snapshot(info.sanitized()))
-                                }
-                                Err(_) => return false,
-                            }
-                        }
-                    };
-                    tx.send_blocking(event).is_ok()
-                });
-                let _ = tx.send_blocking(Message::Ended(id));
-            })?;
-        let session = Self {
-            id,
-            write,
-            stop,
-            connected,
-        };
-        // Only open one tab, even if a pending track or a second click asks
-        // the player to show itself again before the extension is ready.
-        open::that_detached(url)
-            .map_err(|_| anyhow::anyhow!("could not open default browser"))?;
-        Ok(session)
-    }
-}
-
-impl PlayerEngine for Browser {
-    fn send(&self, command: Command) -> bool {
-        if !self.connected.load(Ordering::Acquire) {
-            return false;
+                    }
+                }
+            }
         }
-        let Ok(line) = serde_json::to_string(&command) else {
-            return false;
-        };
-        self.write.try_send(line).is_ok()
+    );
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let handler: Retained<UrlHandler> =
+        unsafe { msg_send![super(mtm.alloc::<UrlHandler>().set_ivars(tx)), init] };
+    const INTERNET_EVENT: u32 = u32::from_be_bytes(*b"GURL");
+    unsafe {
+        let manager = NSAppleEventManager::sharedAppleEventManager();
+        let _: () = msg_send![
+            &manager,
+            setEventHandler: &*handler,
+            andSelector: sel!(handleGetURLEvent:withReplyEvent:),
+            forEventClass: INTERNET_EVENT,
+            andEventID: INTERNET_EVENT,
+        ];
     }
-    fn generation(&self) -> u64 {
-        self.id
-    }
-    fn browser(&self) -> bool {
-        true
-    }
+    // `NSAppleEventManager` keeps an unretained reference to its event handler.
+    std::mem::forget(handler);
 }
 
-impl Drop for Browser {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+pub fn open_login() -> Result<()> {
+    register_url_handler();
+    open::that_detached(riff_protocol::DESKTOP_LOGIN)
+        .map_err(|_| anyhow::anyhow!("could not open default browser"))
+}
+
+pub fn clear_web_profile() {
+    if let Some(data) = dirs::data_local_dir() {
+        let _ = std::fs::remove_dir_all(data.join("riff/web"));
+        let _ = std::fs::remove_dir_all(data.join("riff/Riff Link"));
+    }
+    if let Some(cache) = dirs::cache_dir() {
+        let _ = std::fs::remove_dir_all(cache.join("riff/web"));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(target_os = "linux")]
     #[test]
-    fn only_status_and_bounded_metadata_are_accepted() {
-        for raw in [
-            r#""Quit""#,
-            r#"{"External":"https://attacker.invalid/"}"#,
-            r#"{"Snapshot":{"token":"blocked"}}"#,
-        ] {
-            assert!(serde_json::from_str::<FromExtension>(raw).is_err());
-        }
-        assert!(
-            serde_json::from_str::<FromExtension>(
-                r#"{"Snapshot":{"state":"paused","format":"flac"}}"#
-            )
-            .is_ok()
-        );
-    }
-    #[test]
-    fn static_page_has_the_packaged_identity() {
-        assert!(PAGE.js.contains(EXTENSION));
-        let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../browser/manifest.json")).unwrap();
-        assert_eq!(manifest["permissions"], serde_json::json!(["scripting"]));
+    fn desktop_exec_escapes_special_characters() {
         assert_eq!(
-            manifest["host_permissions"],
-            serde_json::json!(["https://www.deezer.com/*", "https://deezer.com/*"])
+            super::escape_desktop_exec(r#"/opt/my "riff"/$bin`1`"#),
+            r#"/opt/my \"riff\"/\$bin\`1\`"#
         );
     }
 }

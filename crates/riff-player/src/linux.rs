@@ -2,7 +2,9 @@ use super::*;
 use glib::Propagation;
 use gtk::{gdk, prelude::*};
 use javascriptcore::ValueExt;
-use riff_protocol::{Geometry, Transport, external_link, is_identity_provider, is_internal};
+use riff_protocol::{
+    Geometry, Transport, external_link, is_identity_provider, is_internal, parse_arl,
+};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use webkit2gtk::SettingsExt as _;
@@ -12,7 +14,8 @@ pub(super) fn run(launch: Launch) -> Result<()> {
     glib::set_prgname(Some("riff"));
     glib::set_application_name("Riff");
     gtk::init().context("GTK initialization failed")?;
-    let web = build_view(launch.economy, launch.quality, launch.theme)?;
+    let (tx, rx) = async_channel::bounded(12);
+    let web = build_view(launch.economy, launch.quality, launch.theme, tx.clone())?;
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     let initial = launch.geometry.bounded();
     window.set_title("Riff — Deezer");
@@ -36,15 +39,29 @@ pub(super) fn run(launch: Launch) -> Result<()> {
     window.set_titlebar(Some(&bar));
     window.add(&web);
 
+    let initial_arl = launch.arl.as_deref().and_then(parse_arl);
+    let initial_url = launch.url().to_owned();
     let state = Rc::new(RefCell::new(Sampling::new(&launch)));
     let geometry = Rc::new(Cell::new(initial));
     observe(&window, &web, &bar, geometry.clone());
-    wire_loop(&window, &web, &bar, badge, state, geometry.clone())?;
+    wire_loop(
+        &window,
+        &web,
+        &bar,
+        badge,
+        state,
+        geometry.clone(),
+        (tx, rx),
+        initial_arl.clone(),
+        initial_url.clone(),
+    )?;
     if !launch.hidden {
         window.show_all();
         web.grab_focus();
     }
-    web.load_uri(launch.url());
+    if initial_arl.is_none() {
+        web.load_uri(&initial_url);
+    }
     emit(Event::Ready);
     gtk::main();
     emit(Event::Geometry(geometry.get()));
@@ -62,7 +79,12 @@ fn install_bridge(content: &UserContentManager, rule: QualityRule, theme: Theme)
     ));
 }
 
-fn build_view(economy: bool, rule: QualityRule, theme: Theme) -> Result<WebView> {
+fn build_view(
+    economy: bool,
+    rule: QualityRule,
+    theme: Theme,
+    commands: async_channel::Sender<Command>,
+) -> Result<WebView> {
     let dir = profile_dir()?;
     let cache = dirs::cache_dir()
         .context("missing user cache directory")?
@@ -139,12 +161,41 @@ fn build_view(economy: bool, rule: QualityRule, theme: Theme) -> Result<WebView>
             }
         });
     });
-    web.connect_decide_policy(decide);
+    web.connect_decide_policy(move |web, decision, kind| decide(web, decision, kind, &commands));
     web.connect_create(|_, _| None);
     Ok(web)
 }
 
-fn decide(web: &WebView, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
+async fn clear_cookies(view: &WebView) {
+    let Some(cookies) = view.web_context().and_then(|c| c.cookie_manager()) else {
+        return;
+    };
+    for uri in ["https://www.deezer.com/", "https://account.deezer.com/"] {
+        if let Ok(list) = cookies.cookies_future(uri).await {
+            for mut cookie in list {
+                let _ = cookies.delete_cookie_future(&mut cookie).await;
+            }
+        }
+    }
+}
+
+async fn apply_arl(view: &WebView, arl: &str) {
+    clear_cookies(view).await;
+    let Some(cookies) = view.web_context().and_then(|c| c.cookie_manager()) else {
+        return;
+    };
+    let mut cookie = soup::Cookie::new("arl", arl, ".deezer.com", "/", 180 * 24 * 3600);
+    cookie.set_secure(true);
+    cookie.set_http_only(true);
+    let _ = cookies.add_cookie_future(&mut cookie).await;
+}
+
+fn decide(
+    web: &WebView,
+    decision: &PolicyDecision,
+    kind: PolicyDecisionType,
+    commands: &async_channel::Sender<Command>,
+) -> bool {
     if kind == PolicyDecisionType::Response {
         return false;
     }
@@ -159,6 +210,19 @@ fn decide(web: &WebView, decision: &PolicyDecision, kind: PolicyDecisionType) ->
         return true;
     };
     let url = raw.as_str();
+    if let Some(arl) = parse_arl(url) {
+        decision.ignore();
+        let _ = commands.try_send(Command::Authenticate(arl));
+        return true;
+    }
+    if let Some(rest) = url.strip_prefix("deezer://") {
+        decision.ignore();
+        let target = format!("https://{rest}");
+        if is_internal(&target) {
+            web.load_uri(&target);
+        }
+        return true;
+    }
     if kind == PolicyDecisionType::NavigationAction && (is_internal(url) || url == "about:blank") {
         return false;
     }
@@ -382,6 +446,7 @@ fn sample(web: &WebView, script: &str, callback: impl FnOnce(Playback) + 'static
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wire_loop(
     window: &gtk::Window,
     web: &WebView,
@@ -389,14 +454,24 @@ fn wire_loop(
     badge: gtk::Button,
     state: Rc<RefCell<Sampling>>,
     geometry: Rc<Cell<Geometry>>,
+    channel: (
+        async_channel::Sender<Command>,
+        async_channel::Receiver<Command>,
+    ),
+    initial_arl: Option<String>,
+    initial_url: String,
 ) -> Result<()> {
-    let (tx, rx) = async_channel::bounded(12);
+    let (tx, rx) = channel;
     listen(move |command| tx.send_blocking(command).is_ok())?;
     let w = window.clone();
     let view = web.clone();
     let header = bar.clone();
     let s = state.clone();
     glib::MainContext::default().spawn_local(async move {
+        if let Some(arl) = initial_arl {
+            apply_arl(&view, &arl).await;
+            view.load_uri(&initial_url);
+        }
         while let Ok(command) = rx.recv().await {
             let update_bridge = matches!(command, Command::Quality(_) | Command::Theme(_));
             match command {
@@ -427,6 +502,18 @@ fn wire_loop(
                 Command::Login => {
                     s.borrow_mut().selection = None;
                     view.load_uri(riff_protocol::LOGIN);
+                }
+                Command::Authenticate(raw) => {
+                    if let Some(arl) = parse_arl(&raw) {
+                        s.borrow_mut().selection = None;
+                        apply_arl(&view, &arl).await;
+                        view.load_uri(riff_protocol::HOME);
+                    }
+                }
+                Command::Logout => {
+                    s.borrow_mut().selection = None;
+                    clear_cookies(&view).await;
+                    view.load_uri("about:blank");
                 }
                 Command::Quality(rule) => {
                     s.borrow_mut().rule = rule;

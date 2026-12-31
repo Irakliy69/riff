@@ -3,6 +3,7 @@ Unicode true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Riff"
+!define URLKEY "Software\Classes\deezer"
 !define WEBVIEW "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 Name "Riff"
@@ -89,6 +90,10 @@ Section "Riff"
   WriteRegStr HKCU "${APPKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${APPKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${APPKEY}" "NoRepair" 1
+  WriteRegStr HKCU "${URLKEY}" "" "URL:Deezer Protocol"
+  WriteRegStr HKCU "${URLKEY}" "URL Protocol" ""
+  WriteRegStr HKCU "${URLKEY}\DefaultIcon" "" "$INSTDIR\riff.exe,0"
+  WriteRegStr HKCU "${URLKEY}\shell\open\command" "" '"$INSTDIR\riff.exe" "%1"'
 SectionEnd
 
 Section "Uninstall"
@@ -105,4 +110,5 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${APPKEY}"
+  DeleteRegKey HKCU "${URLKEY}"
 SectionEnd

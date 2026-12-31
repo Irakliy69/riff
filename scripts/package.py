@@ -135,6 +135,12 @@ def mac_bundle(bindir, stage, arch, lipo="lipo"):
         "LSMinimumSystemVersion": "12.0",
         "LSApplicationCategoryType": "public.app-category.music",
         "CFBundleDevelopmentRegion": "ru",
+        "CFBundleURLTypes": [
+            {
+                "CFBundleURLName": "Deezer Protocol",
+                "CFBundleURLSchemes": ["deezer"],
+            }
+        ],
         "NSHumanReadableCopyright": "Riff contributors",
     }
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))

@@ -232,3 +232,22 @@ test("changing the appearance reuses one style and does not touch transport", ()
   assert.equal(nodes.filter(n=>n.id==="riff-appearance").length,1);
   assert.equal(paused,false);
 });
+
+test("account detects guest USER_ID, signed-in profile, and Family profile selector", () => {
+  const { context, elements, run } = page();
+  assert.equal(run("snapshot").signed_in, null);
+  assert.equal(run("snapshot").choose_profile, false);
+
+  context.USER = { USER_ID: 0 };
+  assert.equal(run("snapshot").signed_in, false);
+
+  context.USER = { USER_ID: 424242 };
+  elements.set('[data-testid="profile-selector"],.modal-profiles,[data-testid="choose-profile"]', {});
+  assert.equal(run("snapshot").signed_in, null);
+  assert.equal(run("snapshot").choose_profile, true);
+
+  elements.clear();
+  assert.equal(run("snapshot").signed_in, true);
+  assert.equal(run("snapshot").profile_id, 424242);
+  assert.equal(run("snapshot").choose_profile, false);
+});

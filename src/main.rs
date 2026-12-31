@@ -39,8 +39,7 @@ enum Message {
     Music(music::Input),
     Volume(f32),
     PickerClosed,
-    LinkReady(u64),
-    LinkFocus(u64),
+    Auth(String),
 }
 
 fn main() -> Result<()> {
@@ -63,10 +62,6 @@ fn main() -> Result<()> {
             );
             return Ok(());
         }
-        Some("--export-link") => {
-            println!("{}", browser::export()?.display());
-            return Ok(());
-        }
         Some("--help" | "-h") => {
             println!(
                 "Riff {}   --tray | --player | --settings | --check-updates | --probe-flac | --version",
@@ -76,11 +71,13 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    let Some(profile) = settings::Profile::open()? else {
+    let Some(profile) = settings::Profile::open(arg.as_deref())? else {
         return Ok(());
     };
     let (tx, rx) = async_channel::bounded(48);
     let mut app = controller::Controller::new(profile, tx.clone())?;
+    #[cfg(target_os = "macos")]
+    browser::install_apple_url_handler(tx.clone());
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,

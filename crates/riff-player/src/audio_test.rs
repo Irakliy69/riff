@@ -80,10 +80,8 @@ pub(crate) fn run() -> Result<()> {
         // Both arguments are valid during the call, the HTML is compiled in,
         // and the reserved base URL is never requested.
         unsafe {
-            web.webview().loadHTMLString_baseURL(
-                &NSString::from_str(&document()),
-                base.as_deref(),
-            );
+            web.webview()
+                .loadHTMLString_baseURL(&NSString::from_str(&document()), base.as_deref());
         }
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);

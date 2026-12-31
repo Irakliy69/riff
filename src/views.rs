@@ -10,7 +10,6 @@ use slint::{CloseRequestResponse, ComponentHandle, PlatformError, winit_030::Win
 #[derive(Debug)]
 pub enum Prompt {
     Release(ReleaseUpdate),
-    Browser,
     Link(url::Url),
     Sound(Format),
 }
@@ -84,6 +83,10 @@ impl Views {
         panel.set_response("Включите трек для определения формата.".into());
         panel.set_memory("Замер…".into());
         panel.on_action(action(tx));
+        let send = tx.clone();
+        panel.on_authenticate(move |raw| {
+            let _ = send.try_send(Message::Auth(raw.to_string()));
+        });
         studio.on_action(action(tx));
         let send = tx.clone();
         studio.on_item(move |cmd, index| {
@@ -317,10 +320,6 @@ impl Views {
                     format!("Сейчас установлена версия {}. Откройте релиз в GitHub, чтобы посмотреть изменения.", updates::VERSION)
                 } else { format!("Установлена версия {}\n\n{}",updates::VERSION,update.notes) },
                 if update.installer_url.is_some() { "Скачать обновление" } else { "Открыть GitHub" }, "Позже"),
-            Prompt::Browser => (
-                "Вход в обычном браузере".to_string(),
-                "Riff Link подключит одну вкладку Deezer. Войдите в ней через Google и оставьте её открытой для музыки. Пароль и cookies останутся в браузере.".to_string(),
-                "Открыть браузер", "Отмена"),
             Prompt::Link(url) => (
                 "Внешняя ссылка".to_string(),
                 format!("Открыть сайт {} в системном браузере?",url.domain().unwrap_or_default()),
@@ -346,16 +345,6 @@ impl Views {
     pub fn take_prompt(&mut self) -> Option<Prompt> {
         self.dialog().set_opened(false);
         self.prompt.take()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn formats_positions_without_hour_wrap() {
-        assert_eq!(stamp(65000), "1:05");
-        assert_eq!(stamp(3659000), "1:00:59");
     }
 }
 
@@ -394,4 +383,14 @@ fn keys(window: &slint::Window, tx: &Sender, escape: &'static str) {
         }
         EventResult::Propagate
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn formats_positions_without_hour_wrap() {
+        assert_eq!(stamp(65000), "1:05");
+        assert_eq!(stamp(3659000), "1:00:59");
+    }
 }

@@ -273,8 +273,7 @@ impl Music {
                     self.store.library.delete_playlist(i);
                     self.dirty = true;
                     self.lists();
-                    self.back
-                        .retain(|v| !matches!(v.route, Route::Playlist(_)));
+                    self.back.retain(|v| !matches!(v.route, Route::Playlist(_)));
                     self.forward.clear();
                     self.route = Route::Online(Request::Home);
                     self.load();
@@ -312,8 +311,13 @@ impl Music {
     fn go(&mut self, route: Route) {
         if self.route != route {
             // Typed refinements are one search in the Back stack.
-            if !matches!((&self.route, &route),
-                (Route::Online(Request::Search(_)), Route::Online(Request::Search(_)))) {
+            if !matches!(
+                (&self.route, &route),
+                (
+                    Route::Online(Request::Search(_)),
+                    Route::Online(Request::Search(_))
+                )
+            ) {
                 if self.back.len() >= HISTORY {
                     self.back.pop_front();
                 }
